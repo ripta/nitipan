@@ -25,3 +25,5 @@ Each bug is a file named `YYYYMMDD-short-name.md`, where the date is when the bu
 | [20261221-pending-admission-rewrites-store](20261221-pending-admission-rewrites-store.md) | A repeat sign-in by a person waiting for admission rewrites the whole store | open |
 | [20261223-node-version-has-no-length-limit](20261223-node-version-has-no-length-limit.md) | A registration's node version has no length limit, and the broker logs it whole | open |
 | [20261223-refused-registration-decodes-whole-body](20261223-refused-registration-decodes-whole-body.md) | A refused registration still reads and decodes a body of up to 8 MiB | open |
+| [20261223-atomic-write-leaves-temp-file-in-state-root](20261223-atomic-write-leaves-temp-file-in-state-root.md) | A crash during an atomic write leaves a temp file in the state root that nothing sweeps | open |
+| [20261223-node-files-skip-the-format-marker](20261223-node-files-skip-the-format-marker.md) | The node's own files are written without the format marker check ADR-04 describes | open |
