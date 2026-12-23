@@ -677,8 +677,14 @@ func (a *app) runNodePair(cmd *cobra.Command) error {
 
 	code := broker.GeneratePairingCode()
 
-	label, err := node.Pair(context.Background(), cfg, dir, machine.ID, os.Getuid(), broker.HashPairingCode(code))
-	if err != nil {
+	label, err := node.Pair(context.Background(), cfg, dir, machine.ID, os.Getuid(), broker.HashPairingCode(code), a.deps.Now)
+
+	// The broker holds the code even when the node could not record its expiry, so it is still printed.
+	switch {
+	case errors.Is(err, node.ErrPairingWindow):
+		fmt.Fprintf(cmd.ErrOrStderr(), "nitipan: warning: %v. The code works. Bind the node soon, since the broker may drop "+
+			"a waiting machine that does not register during a flood.\n", err)
+	case err != nil:
 		return fmt.Errorf("sending the pairing code to the broker: %w", err)
 	}
 
@@ -703,7 +709,11 @@ it through the sign-in page with a fresh pairing code from 'nitipan node pair'.`
 				return fmt.Errorf("resolving the state directory: %w", err)
 			}
 
-			if err := node.Rekey(dir); err != nil {
+			switch err := node.Rekey(dir); {
+			case errors.Is(err, node.ErrPairingWindowKept):
+				fmt.Fprintf(cmd.ErrOrStderr(), "nitipan: warning: %v. The new key is in place. Remove that path by hand, or "+
+					"'nitipan node pair' cannot record when its code expires.\n", err)
+			case err != nil:
 				return fmt.Errorf("%w: %w", exitcode.ErrUsage, err)
 			}
 

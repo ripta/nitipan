@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
@@ -1136,5 +1137,78 @@ func TestALabelAtItsStoredSessionCapRefusesNewIDsAndKeepsKnownOnesLive(t *testin
 
 	if !live[senderSession] || live["sess-one-too-many"] {
 		t.Errorf("live set = %v, want the known session only", live)
+	}
+}
+
+// TestAStreamWithNoMailToSendWritesNothing catches a write on every wake and keepalive of an approved
+// node's stream, each of which would rewrite the whole store with nothing changed.
+func TestAStreamWithNoMailToSendWritesNothing(t *testing.T) {
+	h := newHarness(t, nil)
+	h.mailNode(laptop, senderSession)
+
+	before := h.writes()
+
+	err := h.b.flushMail(httptest.NewRecorder(), laptop.key(), &streamState{keyHash: keyHash(laptop.Key)}, map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.writes() - before; got != 0 {
+		t.Errorf("a flush with no mail wrote the store %d times", got)
+	}
+}
+
+type mailReportTest struct {
+	Name string
+
+	// Report is what the node sends, about a message it was sent and has already reported stored.
+	Report func(id string) wire.MailReport
+
+	Writes int64
+}
+
+var mailReportTests = []mailReportTest{
+	{Name: "empty", Report: func(string) wire.MailReport { return wire.MailReport{Complete: true} }},
+	{Name: "a repeat of what is stored", Report: func(id string) wire.MailReport {
+		return wire.MailReport{Stored: []string{id}, Complete: true}
+	}},
+	{Name: "messages the broker does not hold", Report: func(string) wire.MailReport {
+		return wire.MailReport{Stored: []string{fakeID(9)}, Read: []string{fakeID(9)}}
+	}},
+	{Name: "a read", Report: func(id string) wire.MailReport {
+		return wire.MailReport{Stored: []string{id}, Read: []string{id}, Complete: true}
+	}, Writes: 1},
+}
+
+// TestAMailReportThatChangesNothingWritesNothing catches a write on each reconnect, which a node in a
+// register loop would drive as fast as it retries, and a report that changes something and is dropped.
+func TestAMailReportThatChangesNothingWritesNothing(t *testing.T) {
+	for _, test := range mailReportTests {
+		t.Run(test.Name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.mailNode(laptop, senderSession)
+			to := h.mailNode(studio, recipientSession)
+
+			id := mailIDs[0]
+			if resp := h.send(laptop, id, h.mailName(to, recipientSession), "hello", senderSession); resp.StatusCode != http.StatusOK {
+				t.Fatalf("send: status %d", resp.StatusCode)
+			}
+
+			report := func(r wire.MailReport) {
+				r.Version = wire.Current
+				if status := h.call(studio, wire.PathMailReport, r, nil); status != http.StatusNoContent {
+					t.Fatalf("report: status %d", status)
+				}
+			}
+
+			report(wire.MailReport{Stored: []string{id}})
+
+			before := h.writes()
+			report(test.Report(id))
+
+			if got := h.writes() - before; got != test.Writes {
+				t.Errorf("the report wrote the store %d times, want %d", got, test.Writes)
+			}
+		})
 	}
 }

@@ -9,10 +9,17 @@ nitipan on branch `develop`.
 ## Summary
 
 The run is in progress. M1 has landed: unapproved labels are capped at 500 and expire after 90 days idle, and the owner
-can approve or admit a machine before it registers. M2 to M5 remain.
+can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
+source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
+again. M3 to M5 remain.
 
-One guess needs the user's review first. A label that holds a delegation is never expired or evicted, because ADR-08
-lets only a proof revoke a delegation. See "M1" below.
+Two guesses need the user's review first:
+
+- A label that holds a delegation is never expired or evicted, because ADR-08 lets only a proof revoke a delegation.
+  See "M1" below.
+- A node waits and pings on any `forbidden` refusal. The user's decision "An unpaired node pings instead of registering
+  again" frames that as the cross-user-on case. The node cannot tell that refusal from the one for another user's
+  label while the features are off. The decision's text is unchanged. See "M2" below.
 
 ## Run state
 
@@ -21,8 +28,8 @@ Base commit for the run and for the row: the snip commit that follows "spec: sch
 | Milestone | Run status |
 |-----------|------------|
 | NIT-011 M1 | DONE |
-| NIT-011 M2 | IN PROGRESS |
-| NIT-011 M3 | QUEUED |
+| NIT-011 M2 | DONE |
+| NIT-011 M3 | IN PROGRESS |
 | NIT-011 M4 | QUEUED |
 | NIT-011 M5 | QUEUED |
 
@@ -147,18 +154,96 @@ Best guesses made in M1:
 
 ADR candidates: none.
 
-## Lookahead for M2
+## M2: Rate-limit registrations
 
-A plan for M2 was drafted while M1 was in review. It found these, which M2 records as it builds:
+Commit: "broker: rate-limit registrations from unapproved keys". It carries the code, the docs, the proposal edits,
+and this report. Bug files are in "spec: file two registration bugs found while rate-limiting it" and "spec: file two
+state directory bugs found beside the pairing window".
 
-- One source registers 150 times in a term, so 500 labels behind one untrusted address do not all return in one term.
-- Both refusals an unapproved node can get are 403 `forbidden`, so the node enters its waiting mode on that code.
-- An entry in the forwarded header that does not parse stops the walk and yields the connection's address. Skipping it
-  would let a client pick its own source.
-- "A flood below the global ceiling does not evict the pairing machine" holds only while the global burst plus 30 s of
-  refill stays under the label cap. That becomes a fourth tested rule.
-- An unpaired node never reaches the executable check, so it does not restart on an upgrade.
+What landed:
+
+- Every registration from an unapproved key takes a token from its source's bucket and from a global one, or from
+  neither. A refusal is status 429 with code `unavailable` and a `Retry-After` header, and writes nothing. The limiter
+  runs before the sweep. Pinned, awaited, and covered advance keys are exempt, for one machine.
+- A source is an IPv4 address or an IPv6 /64. `trusted_proxies` in the broker config lets the broker read
+  `X-Forwarded-For`, taking the rightmost entry that is not a trusted proxy. An entry that is not an address ends the
+  search.
+- A repeat registration and a mail report that change nothing write nothing. A pending key's presentation time is
+  saved in batches.
+- A node that the broker refuses with `forbidden` pings on its usual backoff. It registers again when the ping
+  succeeds or answers `unauthorized`. While a pairing code is unexpired it keeps registering. `nitipan node pair`
+  writes the code's expiry to a `pairing-window` file in the state directory, timed from a clock reading taken before
+  the call.
+
+Checks: `make fmt` and `make ci` exit 0 after the review fixes, with 0 lint issues. `proposals.py check` and
+`proposals.py freeze` print `[]`. The scope was the full suite, and nothing widened. The reach check found a reach,
+which the full suite already covers.
+
+Package times under the race detector, from the last `make ci` on 2026-12-23: `internal/broker` 40.1 s,
+`internal/node` 38.1 s, `internal/cli` 200.8 s.
+
+Bugs found:
+
+- Fixed, in the milestone commit: a node with no session never restarted on an upgrade, because the executable check
+  ran only inside a session. The test is `TestANodeWithNoSessionStillRestartsOnAnUpgrade`. The fix shares
+  `reconnectLoop` with the waiting mode.
+- Fixed, in the milestone commit: each wake and keepalive of a mail stream rewrote the store with nothing to send. The
+  test is `TestAStreamWithNoMailToSendWritesNothing`.
+- Fixed, in the milestone commit: a sandboxed session could block `nitipan node rekey` by planting a non-empty
+  directory at the pairing-window path. Rekey now writes the new key first, and warns when it cannot remove the path.
+  This bug was new in M2's own work.
+- Filed: `spec/bugs/20261223-node-version-has-no-length-limit.md`.
+- Filed: `spec/bugs/20261223-refused-registration-decodes-whole-body.md`.
+- Filed: `spec/bugs/20261223-atomic-write-leaves-temp-file-in-state-root.md`.
+- Filed: `spec/bugs/20261223-node-files-skip-the-format-marker.md`.
+
+A failure the work did not cause: one data race in `TestAStalledBrokerCallEndsTheSessionSoTheNodeReconnects`, seen
+once in a `make ci` during M2. The test restored `callTimeout` in a deferred call that ran before the rig stopped the
+node, and the node's goroutine read it. The restore moved to a `t.Cleanup` registered before the rig. It was not
+reproduced on the base commit, so the diagnosis rests on the code order and stays unconfirmed. Later passing runs do
+not prove the fix.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| A waiting-mode test failed on an 800 ms stall, since it waited on the real backoff | CONFIRMED, reproduced | Fixed. The pause is injected as `node.Options.After`. The tests passed with a 10 s stall added |
+| No test proved the handler counts IPv6 by /64 | CONFIRMED | Fixed. `TestTheHandlerCountsAnIPv6SourceByItsPrefix` fails without the prefix |
+| A waiting node dropped every ping error | CONFIRMED by trace | Fixed. It warns once for each new failure |
+| The window comment overstated what a session cannot do | comment | Fixed |
+| Three comment blocks ran summary and reason together | comment | Fixed |
+| Nothing failed if the limit check moved below the sweep | note | Fixed. `TestARefusalOverTheLimitRunsNoSweep` |
+| Rekey blocked by a planted directory | ADR-impact, traced and confirmed | Fixed, as above |
+| A crash during the window write leaves a temp file | ADR-impact, traced and confirmed | Filed. No existing pattern to follow |
+| The window file skips ADR-04's format marker | PLAUSIBLE, traced | Filed. The older node files skip it too, so the gap predates this work |
+
+Best guesses made in M2:
+
+- **The node waits on any `forbidden` refusal.** The broker answers 403 `forbidden` to an unbound label while
+  cross-user features are on, and to another user's label while they are off. Rests on M2's ping check, which was
+  amended to say so. The user's decision text is unchanged. If wrong, the broker needs a distinct code for the unbound
+  refusal, which changes a message.
+- On any ping answer other than success or `unauthorized`, the node keeps pinging. That includes a 404 and no answer.
+  If wrong, a node behind a broken ingress would fall back to the registration loop.
+- The limiter runs before the sweep and any write, so a refused registration ties no advance entry.
+- An unparsable forwarded entry ends the search. If wrong, a client could choose its own source with a crafted header.
+- The GKE hop list in `docs/operations/broker.md` comes from https://docs.cloud.google.com/load-balancing/docs/https,
+  read on 2026-12-23. It was not tested on a real load balancer.
+- "One source registers 150 times in a term" counts the instant the term ends. A full cap of labels behind one
+  untrusted address does not all return in one term, so the restart rule holds across sources.
+- A new tested rule: the global burst plus 30 s of refill stays below the label cap. The pairing-flood check needs it.
+
+ADR candidates: none.
+
+## Lookahead for M3
+
+A plan for M3 was drafted while M2 was in review. It proposes these, which M3 settles from its measurement:
+
+- The whole-claim limit drops from 256 KiB to 32 KiB. A stored result is capped at 64 KiB and embeds the whole lease.
+- A release that ends another node's lease stays limited. Only a release of a lease the node holds is exempt.
+- Holder fields are limited to 256 bytes, since they land on another node's lease as taken-by and ended-by text.
+- A stored result is trimmed in three steps: overlaps, then other leases reduced to their IDs, then the message.
 
 ## Status
 
-Changed: M1 is built, reviewed, and committed. Open: M2 to M5, the row review, and the final review.
+Changed: M1 and M2 are built, reviewed, and committed. Open: M3 to M5, the row review, and the final review.

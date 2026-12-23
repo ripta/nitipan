@@ -39,18 +39,19 @@ func fingerprintMatches(hash, fingerprint string) bool {
 	return subtle.ConstantTimeCompare([]byte(wire.Fingerprint(hash)), []byte(fingerprint)) == 1
 }
 
-// notePending records a key a node presented, unless the label is pinned to it. It runs inside a
-// commit.
-func notePending(d *Data, label, hash string, now time.Time) {
+// notePending records a key a node presented, unless the label is pinned to it. It reports whether the
+// key is new to the list. A repeat only moves the key's time. It runs inside a commit.
+func notePending(d *Data, label, hash string, now time.Time) bool {
 	pin := d.Pins[label]
 	if pin.PinnedHash != "" {
-		return
+		return false
 	}
 
 	if pin.Pending == nil {
 		pin.Pending = map[string]time.Time{}
 	}
 
+	_, had := pin.Pending[hash]
 	pin.Pending[hash] = now
 
 	for len(pin.Pending) > maxPendingKeys {
@@ -66,6 +67,8 @@ func notePending(d *Data, label, hash string, now time.Time) {
 	}
 
 	d.Pins[label] = pin
+
+	return !had
 }
 
 // PendingKey is a key that waits for approval.
@@ -104,7 +107,7 @@ func (b *Broker) Pending() []PendingLabel {
 		pl := PendingLabel{Label: label, Host: row.Host, User: row.User, Pinned: pin.PinnedHash != "", Forgotten: pin.Forgotten, Awaiting: pin.Awaiting}
 
 		for h, at := range pin.Pending {
-			pl.Keys = append(pl.Keys, PendingKey{Fingerprint: wire.Fingerprint(h), At: at})
+			pl.Keys = append(pl.Keys, PendingKey{Fingerprint: wire.Fingerprint(h), At: b.presentedLocked(label, h, at)})
 		}
 
 		sort.Slice(pl.Keys, func(i, j int) bool { return pl.Keys[i].Fingerprint < pl.Keys[j].Fingerprint })

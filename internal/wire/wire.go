@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 )
 
 // Paths the broker serves. The prefix carries the major version of the protocol.
@@ -25,6 +26,14 @@ const (
 	PathHeartbeat = Prefix + "/heartbeat"
 	PathPing      = Prefix + "/ping"
 	PathPair      = Prefix + "/pair"
+)
+
+// Times both ends of the protocol rely on. The broker expires a pairing code after PairingCodeExpiry, and
+// a node keeps registering for no longer than that while it waits to be paired. MaxNodeBackoff is the
+// longest a node waits before it tries the broker again, which the broker's limits leave room for.
+const (
+	PairingCodeExpiry = 10 * time.Minute
+	MaxNodeBackoff    = 30 * time.Second
 )
 
 // Headers a node sends on every request after registration. The broker checks the bearer key

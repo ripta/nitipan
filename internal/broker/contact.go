@@ -23,6 +23,51 @@ func (c *contactTracker) touch(label string, at time.Time) {
 	c.dirty[label] = true
 }
 
+// presentations holds when each pending key was last presented, for the times the store does not hold
+// yet. A repeat registration only moves that time, so it is saved in batches with last contact.
+// Broker.mu guards it.
+type presentations struct {
+	at map[string]map[string]time.Time
+}
+
+func (p *presentations) touch(label, hash string, at time.Time) {
+	if p.at == nil {
+		p.at = map[string]map[string]time.Time{}
+	}
+
+	if p.at[label] == nil {
+		p.at[label] = map[string]time.Time{}
+	}
+
+	p.at[label][hash] = at
+}
+
+// fold writes the unsaved times into the pending keys of d. It never adds a key, so one that an
+// approval or a removal dropped stays gone.
+func (p *presentations) fold(d *Data) {
+	for label, hashes := range p.at {
+		for hash, at := range hashes {
+			if stored, ok := d.Pins[label].Pending[hash]; ok && at.After(stored) {
+				d.Pins[label].Pending[hash] = at
+			}
+		}
+	}
+}
+
+// saved forgets the folded times, once the store holds them.
+func (p *presentations) saved() {
+	clear(p.at)
+}
+
+// presentedLocked is the later of the pending key's time in memory and its stored one.
+func (b *Broker) presentedLocked(label, hash string, stored time.Time) time.Time {
+	if mem := b.presented.at[label][hash]; mem.After(stored) {
+		return mem
+	}
+
+	return stored
+}
+
 // fold writes the unsaved times into the label rows of d, and returns the labels it covered. It never
 // creates a row, since a row with no node and no pin reads as a minimal row, which nothing removes.
 func (c *contactTracker) fold(d *Data) []string {

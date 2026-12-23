@@ -188,6 +188,7 @@ func (b *Broker) Sweep() {
 	defer b.mu.Unlock()
 
 	b.sweepLocked()
+	b.sweepLimitsLocked()
 }
 
 func (b *Broker) sweepLocked() {

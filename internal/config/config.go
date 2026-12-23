@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -30,6 +31,9 @@ const Major = 1
 
 // ErrUnsafe means a config file or its directory is owned by someone else or writable by others.
 var ErrUnsafe = errors.New("config path is not safe to read")
+
+// ErrBadProxy means an entry of trusted_proxies is no address and no range.
+var ErrBadProxy = errors.New("not an IP address or a CIDR range such as 10.0.0.0/8")
 
 // Dir returns the config directory under a home directory from the user database.
 func Dir(home string) string {
@@ -68,6 +72,52 @@ type Broker struct {
 	// OIDC configures the OIDC identity provider for user sign-ins. When absent, only the broker
 	// owner can use the broker.
 	OIDC *OIDCConfig `json:"oidc,omitempty"`
+
+	// TrustedProxies are the addresses and CIDR ranges of the proxies in front of the broker, whose
+	// X-Forwarded-For the rate limits believe. Empty counts every connection by its own address.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+}
+
+// ProxyRanges parses TrustedProxies. A bare address is a range of that one address. It collects every
+// bad entry, so one start names them all.
+func (c Broker) ProxyRanges() ([]netip.Prefix, error) {
+	var (
+		out  []netip.Prefix
+		errs []error
+	)
+
+	for _, entry := range c.TrustedProxies {
+		p, err := parseRange(entry)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("trusted_proxies entry %q: %w", entry, ErrBadProxy))
+
+			continue
+		}
+
+		out = append(out, p)
+	}
+
+	return out, errors.Join(errs...)
+}
+
+// parseRange reads a CIDR range or a bare address. An IPv4 range written as IPv6 is read as IPv4,
+// since that is how the broker reads the addresses it matches.
+func parseRange(entry string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(entry)
+	if err != nil {
+		addr, addrErr := netip.ParseAddr(entry)
+		if addrErr != nil || addr.Zone() != "" {
+			return netip.Prefix{}, ErrBadProxy
+		}
+
+		p = netip.PrefixFrom(addr, addr.BitLen())
+	}
+
+	if addr := p.Addr(); addr.Is4In6() && p.Bits() >= 96 {
+		p = netip.PrefixFrom(addr.Unmap(), p.Bits()-96)
+	}
+
+	return p.Masked(), nil
 }
 
 // OIDCConfig configures an OIDC identity provider.
@@ -108,6 +158,10 @@ func LoadBroker(home string, uid int) (Broker, error) {
 
 	if c.Listen == "" {
 		return Broker{}, fmt.Errorf("%s names no listen address", filepath.Join(Dir(home), BrokerFile))
+	}
+
+	if _, err := c.ProxyRanges(); err != nil {
+		return Broker{}, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return c, nil

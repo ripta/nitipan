@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -532,7 +533,12 @@ func (b *Broker) flushMail(w http.ResponseWriter, key NodeKey, st *streamState, 
 		return out[i].ID < out[j].ID
 	})
 
+	// Every wake and keepalive of the stream comes through here, mostly with nothing to send.
 	err := b.commit(func(d *Data) error {
+		if len(out) == 0 {
+			return errUnchanged
+		}
+
 		for _, m := range out {
 			m.Sent = true
 			d.Mail[m.ID] = m
@@ -540,6 +546,9 @@ func (b *Broker) flushMail(w http.ResponseWriter, key NodeKey, st *streamState, 
 
 		return nil
 	})
+	if errors.Is(err, errUnchanged) {
+		err = nil
+	}
 
 	if err == nil {
 		for _, m := range out {
@@ -743,10 +752,18 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 
 	senders := map[string]bool{}
 
+	// A node reports everything it holds on each connection, so most reports change nothing and must not
+	// write.
 	err := b.commit(func(d *Data) error {
+		dirty := false
+
 		for _, id := range req.Stored {
 			if m, ok := d.Mail[id]; ok && m.ToLabel == label {
-				changed = append(changed, b.advanceInto(d, m, wire.StageStored, now)...)
+				moved := b.advanceInto(d, m, wire.StageStored, now)
+				changed = append(changed, moved...)
+
+				// Anything but mail is dropped when it arrives, which is a change too.
+				dirty = dirty || len(moved) > 0 || m.Kind != wire.EventMail
 			}
 		}
 
@@ -758,6 +775,7 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 
 			read := b.advanceInto(d, m, wire.StageRead, now)
 			changed = append(changed, read...)
+			dirty = dirty || len(read) > 0 || m.Kind != wire.EventMail
 
 			if c, ok := d.Conversations[m.Conversation]; ok && len(read) > 0 {
 				c.LastMessageRead = now
@@ -775,11 +793,16 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 			b.bounceInto(d, m, wire.ReasonNotRunning, true, now)
 
 			senders[m.FromLabel] = true
+			dirty = true
+		}
+
+		if !dirty {
+			return errUnchanged
 		}
 
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnchanged) {
 		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, err.Error())
 
 		return

@@ -50,7 +50,8 @@ the label, the host, the OS user, and one of these states:
 | `approved, with another key waiting`        | The label is approved, and a different key also arrived.             |
 | `forgotten, waiting for a new key`          | You forgot the label. A key listed under it arrived since, and waits. |
 
-Each key line shows its fingerprint and when the key was last presented. Each waiting approval or admission shows its
+Each key line shows its fingerprint and when the key was last presented. A label holds at most 8 waiting keys. Past
+that, the one presented longest ago is dropped. Each waiting approval or admission shows its
 fingerprint, when you recorded it, and the machine it is for. It also shows each label it was refused for, and why.
 With nothing waiting, it prints `every label is approved`.
 
@@ -100,7 +101,8 @@ nitipan broker admit-machine <fingerprint>
 ```
 
 Lets the first machine ID and uid that present the key register even when the broker holds its limit of unapproved
-labels. It does not approve the machine or bind it to anyone, so a coworker can still pair it to themselves. The
+labels, and while the [registration limits](broker.md#registration-limits) are used up. It does not approve the machine
+or bind it to anyone, so a coworker can still pair it to themselves. The
 admission lasts until the label is pinned or you withdraw it. To admit a person, use `admit`.
 
 ### withdraw
@@ -255,7 +257,8 @@ Use it when a coworker's lease blocks work and its holder cannot release it.
 To approve by label, the broker must have seen the label, so the node must run once first. To approve before then, run
 `nitipan broker approve <fingerprint>` with no label.
 
-If the node's log says the broker holds its limit of unapproved labels, run `approve` or `admit-machine` with the
+If the node's log says the broker holds its limit of unapproved labels, or limits how often the machine may register,
+run `approve` or `admit-machine` with the
 fingerprint from step 2. The node registers on its next attempt.
 
 Until you approve it, the machine can hold leases while cross-user features are off. It can neither send nor receive
@@ -283,7 +286,8 @@ mail. Once cross-user features are on, an unbound label is refused for leases an
    nitipan node pair
    ```
 
-   It prints the label, the key's fingerprint, and a four-word pairing code. The code expires in 10 minutes.
+   It prints the label, the key's fingerprint, and a four-word pairing code. The code expires in 10 minutes. Until then
+   the node keeps registering, so that the broker does not take the machine for an idle one.
 
 6. The coworker opens the sign-in page again, chooses "Bind a Label", signs in, and enters the label and the code. The
    binding pins the key that sent the code and discards the label's other pending keys. Five wrong codes from one

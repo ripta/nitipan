@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -99,5 +100,68 @@ func TestEnvironmentNeverMovesTheDirectory(t *testing.T) {
 
 	if got := Dir("/home/u"); got != "/home/u/.config/nitipan" {
 		t.Errorf("Dir = %s", got)
+	}
+}
+
+type proxyRangeTest struct {
+	Name    string
+	Entries string
+
+	// Want is the ranges read, and Bad the entries the error names.
+	Want []string
+	Bad  []string
+}
+
+var proxyRangeTests = []proxyRangeTest{
+	{Name: "none", Entries: `[]`},
+	{Name: "ranges and bare addresses", Entries: `["10.0.0.0/8","192.0.2.7","2001:db8::/32","2001:db8::1"]`,
+		Want: []string{"10.0.0.0/8", "192.0.2.7/32", "2001:db8::/32", "2001:db8::1/128"}},
+	{Name: "host bits are dropped", Entries: `["10.1.2.3/8"]`, Want: []string{"10.0.0.0/8"}},
+	{Name: "an IPv4 range written as IPv6", Entries: `["::ffff:10.0.0.0/104"]`, Want: []string{"10.0.0.0/8"}},
+	{Name: "every bad entry is named", Entries: `["10.0.0.0/8","proxy.example.com","10.0.0.0/33","fe80::1%en0",""]`,
+		Bad: []string{`"proxy.example.com"`, `"10.0.0.0/33"`, `"fe80::1%en0"`, `""`}},
+}
+
+// TestLoadBrokerReadsTheTrustedProxies catches an entry that is dropped or misread, and a bad one that
+// lets the broker start and then count every node behind the proxy as one source.
+func TestLoadBrokerReadsTheTrustedProxies(t *testing.T) {
+	for _, test := range proxyRangeTests {
+		t.Run(test.Name, func(t *testing.T) {
+			home := writeConfig(t, BrokerFile,
+				`{"version":"1.0","listen":"127.0.0.1:1","trusted_proxies":`+test.Entries+`}`, 0o700, 0o600)
+
+			c, err := LoadBroker(home, os.Getuid())
+			if len(test.Bad) > 0 {
+				if !errors.Is(err, ErrBadProxy) {
+					t.Fatalf("LoadBroker error = %v, want %v", err, ErrBadProxy)
+				}
+
+				for _, entry := range test.Bad {
+					if !strings.Contains(err.Error(), entry) {
+						t.Errorf("the error does not name %s: %v", entry, err)
+					}
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ranges, err := c.ProxyRanges()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, p := range ranges {
+				got = append(got, p.String())
+			}
+
+			if !slices.Equal(got, test.Want) {
+				t.Errorf("ranges = %q, want %q", got, test.Want)
+			}
+		})
 	}
 }

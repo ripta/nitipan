@@ -92,6 +92,7 @@ When the file does not exist, the error names the path and says to run `nitipan 
 | `key_file`  | no       | The PEM private key for TLS.                                                                  |
 | `store`     | no       | The absolute path of the store file. The default is described under "The store" below.        |
 | `oidc`      | no       | The identity provider for coworkers' sign-ins. Without it, only the broker owner can use it.  |
+| `trusted_proxies` | no | The addresses and CIDR ranges of the proxies in front of the broker. See "Proxies in front of the broker". |
 
 Fields the broker does not know are ignored.
 
@@ -116,6 +117,47 @@ With `cert_file` and `key_file` set, any listen address is allowed.
 TLS may end at an ingress in front of the broker. The broker then listens on plain HTTP on a loopback or private
 address. Each node verifies the ingress's certificate. Cross-user features have a stricter rule. They need the broker's
 own listener on loopback, or serving TLS itself. See [Users and access](users-and-access.md).
+
+### Proxies in front of the broker
+
+Behind an ingress or a load balancer, every connection reaches the broker from the proxy's address. The broker then
+counts all machines as one source for its [registration limits](#registration-limits). One noisy host delays every
+unapproved machine. Name the proxies in `trusted_proxies`, so the broker reads each machine's address from the
+`X-Forwarded-For` header:
+
+```json
+{"version": "1.0", "listen": "10.0.0.5:8443", "trusted_proxies": ["10.4.0.0/14", "192.0.2.10"]}
+```
+
+Each entry is a CIDR range or one address. The broker refuses to start on an entry that is neither, and names every
+such entry.
+
+When a connection comes from a listed address, the broker reads every `X-Forwarded-For` line in order. It takes the
+rightmost address that is not listed. An entry may carry a port. An entry that is not an address ends the search, and
+the broker counts the connection's own address. It does the same when the header is missing or every address in it is
+listed. A connection from any other address counts as itself, and its header is ignored.
+
+The list must hold every hop between the machine and the broker, or the broker counts the first hop it does not know.
+The proxy must append the address of its own client to the header. A proxy that passes the client's header through
+unchanged lets a client name any source it likes. The address feeds the limits only. It never decides what a machine
+may do, since anything inside a listed range can set the header.
+
+For an ingress controller that terminates TLS, list the addresses its pods connect from. List every proxy in front of
+the controller too. Check that the controller appends to the header, or replaces it with its client's address.
+
+GKE's HTTP(S) load balancer has two hops, and both go in the list. Google documents that it appends
+`<client address>,<load balancer address>` to the header. It does not verify what comes before them. See
+[Google's page on the load balancer](https://docs.cloud.google.com/load-balancing/docs/https).
+
+- The front end, which makes the connection to the broker. For the global and classic external load balancers with
+  container-native or instance group backends, Google lists `130.211.0.0/22` and `35.191.0.0/16`. A regional load
+  balancer connects from its proxy-only subnet. Check the ranges on Google's page for your load balancer type.
+- The load balancer's own address, which is the last entry in the header. It is the address of the forwarding rule.
+  Without it the broker counts every machine as that one address.
+
+A wrong list shows up in the log. The `registrations refused by the rate limit` line names the source of the latest
+refusal. A proxy's address there means the list misses a hop. A broker older than this field ignores it, so a rollback
+counts every machine behind the proxy as one source.
 
 ### The oidc block
 
@@ -296,6 +338,33 @@ A registration's machine ID, host name, and user name are each at most 256 bytes
 A longer value is refused and nothing is stored.
 
 The broker saves each node's last contact at most once an hour, or sooner when it writes the store for another reason.
+It saves when a waiting key was last presented the same way. A registration that changes nothing else writes nothing.
+
+## Registration limits
+
+Every registration from a key nobody approved counts against two limits. It does not matter whether the broker has seen
+the key before.
+
+| Limit                              | Value                              |
+| ---------------------------------- | ---------------------------------- |
+| Registrations from one source      | 50 at once, then 1 every 3 seconds |
+| Registrations from all sources     | 240 a minute, up to 240 at once    |
+
+A source is an IPv4 address or an IPv6 `/64`. The broker remembers up to 4096 sources. Past that, further sources share
+one allowance until others refill. The limits live in memory, so a restart resets them.
+
+These machines are held to neither limit:
+
+- A machine whose key is approved
+- A machine whose fingerprint you approved in advance
+- A machine you admitted with `nitipan broker admit-machine`
+
+Each exemption covers one machine ID and uid. That is the machine you named, or the first one that presents the key.
+The same key under another machine ID is limited like any other.
+
+A registration over a limit is refused with status 429, a `Retry-After` header, and a message that names
+`nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. It stores nothing. The node
+retries with its usual backoff. The broker logs the number of refusals about twice a minute, not one line for each.
 
 ## Backup and restore
 

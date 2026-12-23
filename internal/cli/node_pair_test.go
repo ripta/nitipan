@@ -71,6 +71,43 @@ func TestNodePairBindsAnUnboundMachineThroughThePage(t *testing.T) {
 	}
 }
 
+// TestNodePairPrintsTheCodeWhenItsExpiryCannotBeRecorded catches a command that fails after the broker
+// took the code, which would leave the coworker with no code to type.
+func TestNodePairPrintsTheCodeWhenItsExpiryCannotBeRecorded(t *testing.T) {
+	f := newWideFixtureWith(t, true, nil)
+	m := f.machine("coworker-mac")
+	m.start()
+	m.labelOf(t)
+
+	// A directory with a file in it makes the rename onto the path fail.
+	if err := os.MkdirAll(filepath.Join(m.w.state, "pairing-window", "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res := m.w.run(m.w.terminal(70), "node", "pair")
+	wantStatus(t, res, exitcode.OK)
+	wantContains(t, "stderr", res.Stderr, "the pairing code's expiry was not recorded")
+
+	if !pairingCodePattern.MatchString(res.Stdout) {
+		t.Fatalf("node pair printed no pairing code:\n%s", res.Stdout)
+	}
+}
+
+// TestNodeRekeyWarnsAboutAPairingWindowItCannotRemove catches a rekey that fails on a path a session
+// can fill, and one that leaves it there without a word.
+func TestNodeRekeyWarnsAboutAPairingWindowItCannotRemove(t *testing.T) {
+	w := newWorld(t)
+
+	if err := os.MkdirAll(filepath.Join(w.state, "pairing-window", "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res := w.run(w.terminal(70), "node", "rekey")
+	wantStatus(t, res, exitcode.OK)
+	wantContains(t, "stdout", res.Stdout, "Generated a new instance key.")
+	wantContains(t, "stderr", res.Stderr, "the pairing window was not removed")
+}
+
 // boundUser returns the user the bindings list names for label, through the admin socket's handler.
 func boundUser(t *testing.T, b *broker.Broker, label string) string {
 	t.Helper()

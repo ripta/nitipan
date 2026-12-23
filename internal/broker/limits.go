@@ -19,6 +19,14 @@ type Limits struct {
 	RegistrationField int
 	PairingHash       int
 
+	// Registrations are allowed RegistrationSourceBurst at once from one source, then one every
+	// RegistrationSourceEvery. All sources together are allowed RegistrationsPerMinute. SourceTable
+	// bounds how many source addresses the rate limits remember at once.
+	RegistrationSourceBurst int
+	RegistrationSourceEvery time.Duration
+	RegistrationsPerMinute  int
+	SourceTable             int
+
 	// The fields below are declared with their values and not enforced yet.
 
 	ClaimDescription int
@@ -35,15 +43,11 @@ type Limits struct {
 	MirroredField int
 	StoredResult  int
 
-	// Registrations are allowed RegistrationSourceBurst at once from one source, then one every
-	// RegistrationSourceEvery. Every other writing call is allowed WriteSourceBurst at once, then
+	// Every other writing call is allowed WriteSourceBurst at once from one source, then
 	// WriteSourcePerSecond.
-	RegistrationSourceBurst int
-	RegistrationSourceEvery time.Duration
-	RegistrationsPerMinute  int
-	WriteSourceBurst        int
-	WriteSourcePerSecond    int
-	WritesPerMinute         int
+	WriteSourceBurst     int
+	WriteSourcePerSecond int
+	WritesPerMinute      int
 
 	PendingAdmissions      int
 	PendingAdmissionExpiry time.Duration
@@ -57,6 +61,7 @@ var DefaultLimits = Limits{
 	ContactSaveInterval: time.Hour,
 	RegistrationField:   256,
 	PairingHash:         128,
+	SourceTable:         4096,
 
 	ClaimDescription: 4 << 10,
 	ClaimName:        4 << 10,
@@ -91,6 +96,7 @@ func (l Limits) withDefaults() Limits {
 	orDefault(&l.ContactSaveInterval, d.ContactSaveInterval)
 	orDefault(&l.RegistrationField, d.RegistrationField)
 	orDefault(&l.PairingHash, d.PairingHash)
+	orDefault(&l.SourceTable, d.SourceTable)
 	orDefault(&l.ClaimDescription, d.ClaimDescription)
 	orDefault(&l.ClaimName, d.ClaimName)
 	orDefault(&l.ClaimNames, d.ClaimNames)

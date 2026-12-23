@@ -234,7 +234,9 @@ How does the broker find a node's source address behind an ingress?
 
 The broker config gains a `trusted_proxies` list of address ranges. When a connection comes from one of them, the
 broker reads `X-Forwarded-For` and takes the rightmost address that is not itself a trusted proxy. Otherwise it uses
-the connection's own address. An empty list, the default, keeps the connection's address.
+the connection's own address. An empty list, the default, keeps the connection's address. An entry may carry a port.
+An entry that is not an address ends the search, and the broker uses the connection's own address. It does the same when
+the header is missing or every entry is a trusted proxy.
 
 The address feeds the rate limits only. It never decides authorization, since anything inside a trusted range can set
 the header. The docs say the proxy must append to the header, not pass the client's header through.
@@ -247,6 +249,8 @@ here.
 
 A broker rolled back to an older version ignores the field, since the config loader ignores unknown fields. It then
 counts every node behind the proxy as one source.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -303,6 +307,9 @@ first registration, was rejected. It turns the user's advance approval into two 
 rejected, since it says nothing about admitting. Leaving out listing and withdrawal was rejected, since a mistyped entry
 would stand unseen.
 
+A registration that the rate limit refuses ties nothing, since it writes nothing. Only a match that is not exempt from
+the limit can be refused by it.
+
 Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
@@ -341,8 +348,12 @@ different value. A busy office behind one address approves or admits its machine
 Tests check these rules, so a later change to one value cannot break them:
 
 - All sources together can register twice the label cap within one lease term, so every unapproved label reconnects
-  inside the grace after a restart
-- One source can register 150 times in one lease term, so an office behind one address reconnects after a restart
+  inside the grace after a restart. This holds across many sources. One source registers about 150 times in a term, so a
+  full cap of labels behind one untrusted address does not all return within one
+- One source can register 150 times within one lease term, counting the instant the term ends, so an office behind one
+  address reconnects after a restart
+- The global burst, plus what the global limit refills in 30 seconds, is below the label cap. A node retries at most 30
+  seconds apart, so a flood cannot evict a waiting machine between two of its registrations
 - Snapshots from a full cap of connected unapproved nodes use at most a fifth of the global rate for other calls
 
 The byte budget bounds what unapproved labels hold to about 125 MiB at a full cap. A result is capped at 64 KiB however
@@ -350,6 +361,8 @@ much mirrored text it overlaps.
 
 Fields in the config file were rejected as settings nobody asked for. The values first proposed in this review were
 rejected. A global rate of 120 a minute let only 600 of 1,000 labels register again within a lease term after a restart.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -581,7 +594,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M2: Rate-limit registrations
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - A host over its limit is refused, and the refusal causes no store write
 - Repeating a registered, unapproved key is held to the same limits as a new key. So is rotating many registered keys, and
@@ -589,15 +602,18 @@ Amended 2026-12-23; see Decision Log.
 - An approved key, a key approved in advance, and an admitted key register while every limit is used up
 - The global ceiling holds against many source addresses
 - The table of sources is bounded, and IPv6 addresses count by prefix
-- After a restart, every unapproved label up to the cap registers again within one lease term
+- After a restart, every unapproved label up to the cap, spread across sources, registers again within one lease term
 - A registration that changes nothing stored, such as a repeat by an unapproved node, causes no store write. The order
   in which pending keys are evicted, by first or by last presentation, is stated and tested. A last-presentation time is
   kept in memory or saved in batches, like last contact
-- While cross-user features are on, an unpaired node pings after a refusal and registers again only once the ping
-  succeeds or answers that its key is unknown. A refused ping does not count as last contact
+- A node the broker refuses with `forbidden` pings after the refusal and registers again only once the ping succeeds or
+  answers that its key is unknown. That is an unpaired node while cross-user features are on, and also a node bound to
+  another user while they are off. A refused ping does not count as last contact
 - While a pairing code is unexpired, an unpaired node keeps registering. From the pairing call on, a flood below the
   global ceiling does not evict it before the coworker finishes pairing
-- The node ends its pairing window no later than the broker's code expiry, so a clock difference can only shorten it
+- The node times its pairing window from a reading taken before the pairing call, so an offset between the node's clock
+  and the broker's cannot lengthen it. A backward step of the node's clock can, and no window stays open more than the
+  code's lifetime ahead of that clock
 - A refusal of a whole call uses an existing error code
 - Behind a trusted proxy, two hosts count as two sources. A forwarded header on a connection from outside the trusted
   ranges is ignored
@@ -609,6 +625,28 @@ Amended 2026-12-23; see Decision Log.
 - The same key under another machine ID is held to the limits, whether it was admitted or approved
 
 Amended 2026-12-23; see Decision Log.
+
+**As built:**
+
+- A refusal over a limit is status 429 with the existing code `unavailable` and a `Retry-After` header. The node treats
+  401, 403, and 404 specially, and some ingresses retry a 503
+- The broker logs refusals as a count with the latest source, from the sweeper
+- Each label holds at most 8 pending keys. The one presented longest ago is evicted. A repeat's presentation time is
+  held in memory and saved with the next store write or batched save, so a crash loses at most one save interval of it
+- A mail report that changes nothing writes nothing, since a node sends one on each reconnect
+- Found and fixed: each wake and keepalive of a mail stream rewrote the whole store when there was nothing to send
+- Found and fixed: the executable check ran only inside a session, so a node the broker refused or could not be reached
+  by never restarted on an upgrade
+- The pairing lifetime and the node's longest backoff are shared by both ends, so the broker's limit rules can be tested
+- The restart and flood checks are tested with a seeded store. The flood test scales the label cap and the global limit
+  down tenfold. A rule test on the default values holds their relation
+- A waiting node logs a ping that fails for any reason but the refused scope, once for each new failure
+- A rekey goes on when the pairing window cannot be removed, and warns
+- The reconnect pause is injected, so the waiting-mode tests step it and wait on no backoff
+- The pairing window file sits where a session can write. The node reads it only when it is a small regular file, so a
+  pipe or a device planted there cannot block or grow the node
+- Measured under the race detector, in one `make ci`: the broker tests take 40 s, the node tests 40 s, and the CLI tests
+  205 s
 
 ### M3: Bound what an unapproved node can store
 
@@ -778,6 +816,25 @@ Amended 2026-12-23; see Decision Log.
 - 2026-12-23 (run best guess): A label that holds a delegation is never expired or evicted. "What expiry and eviction
   never touch" says that a removed label had no authority. A delegation can be granted to an unapproved label and takes
   effect at binding, and ADR-08 lets only a proof revoke it. The user's decision text is unchanged.
+- 2026-12-23 (run best guess): "The broker reads a source address from trusted proxies" now says what an entry that is
+  not an address, a missing header, and a header of only trusted proxies count as. The text gave only the plain case.
+  Skipping a bad entry would read one the client may have written.
+- 2026-12-23 (run best guess): "Limits are constants with stated rules" said "One source can register 150 times in one
+  lease term". It holds only when the instant the term ends counts, which it now says. The first rule said nothing about
+  sources, and a full cap behind one untrusted address cannot return in one term, so it and M2's restart check now say
+  "across sources". A rule was added: the global burst plus 30 seconds of refill is below the label cap. The
+  pairing flood check depends on it.
+- 2026-12-23 (run best guess): M2's check said "The node ends its pairing window no later than the broker's code expiry,
+  so a clock difference can only shorten it". The node's window is timed by its wall clock, so a backward step of that
+  clock lengthens it. The check now says what holds.
+- 2026-12-23 (run best guess): "Approving or admitting a machine before its first registration" says an entry is tied to
+  the first machine that presents its key, also when refused. A registration refused by the rate limit writes nothing,
+  so it ties nothing. Only a match that is not exempt reaches the limit.
+- 2026-12-23 (run best guess): M2's check said "While cross-user features are on, an unpaired node pings after a refusal
+  and registers again only once the ping succeeds or answers that its key is unknown". The broker refuses with the same
+  `forbidden` code an unbound label while the features are on and another user's label while they are off. The node
+  cannot tell them apart and waits on both. The text of "An unpaired node pings instead of registering again" is the
+  user's and is unchanged.
 
 ## References
 

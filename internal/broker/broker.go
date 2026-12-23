@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,6 +107,10 @@ type Config struct {
 	// Version is the broker's build version.
 	Version string
 
+	// TrustedProxies are the address ranges whose X-Forwarded-For the rate limits believe. Empty
+	// counts every connection by its own address.
+	TrustedProxies []netip.Prefix
+
 	// DerivationFloor is the lowest root-set derivation a user claim may carry. Default:
 	// DefaultDerivationFloor.
 	DerivationFloor int
@@ -151,7 +156,9 @@ type Broker struct {
 	// wrote last-contact times.
 	lastMono, lastAwake, lastSave time.Duration
 
-	contacts contactTracker
+	contacts  contactTracker
+	presented presentations
+	limits    limiter
 
 	// seq numbers events across all nodes. A node remembers the IDs it has handled for as long as it
 	// runs, so an ID never repeats when the broker drops a node's state and builds it again.
@@ -267,6 +274,7 @@ func New(cfg Config) *Broker {
 		boot:     hex.EncodeToString(boot[:]),
 		nodes:    map[NodeKey]*nodeState{},
 		contacts: newContactTracker(),
+		limits:   newLimiter(),
 		done:     make(chan struct{}),
 	}
 
@@ -310,10 +318,17 @@ func (b *Broker) fail(err error) {
 	})
 }
 
+// errUnchanged is what fn returns to commit when it changed nothing, so the store is not written.
+var errUnchanged = errors.New("nothing to write")
+
 // commit applies fn to a copy of the state, persists the copy, and swaps it in. A failed write is
 // fatal, and the change is not visible. The caller holds b.mu, and acks only after commit returns.
+//
+// Presentation times fold in before fn, so fn sees the latest ones. Contact times fold in after it, so
+// they reach a row fn creates.
 func (b *Broker) commit(fn func(*Data) error) error {
 	next := b.store.Data().clone()
+	b.presented.fold(next)
 
 	if err := fn(next); err != nil {
 		return err
@@ -329,6 +344,7 @@ func (b *Broker) commit(fn func(*Data) error) error {
 
 	b.store.Swap(next)
 	b.contacts.saved(folded)
+	b.presented.saved()
 
 	return nil
 }
@@ -566,9 +582,16 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	nk := NodeKey{MachineID: req.MachineID, UID: req.UID}
 	label := b.cfg.Derive(req.MachineID, req.UID)
+	hash := keyHash(key)
+	source := sourceKey(sourceAddress(r.RemoteAddr, r.Header.Values(headerForwardedFor), b.cfg.TrustedProxies))
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// The limit comes before anything that may write, the sweep included.
+	if b.limitRegistrationLocked(w, label, nk, hash, source) {
+		return
+	}
 
 	b.sweepLocked()
 
@@ -584,7 +607,6 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// The node's state is looked up and not created, so a refused registration leaves none behind.
 	ns := b.nodes[nk]
 	reg, registered := b.store.Data().Nodes[nk.String()]
-	hash := keyHash(key)
 
 	// A key the user approved before it arrived pins on arrival, and replaces whatever key holds the label.
 	// An approval that named no label pins too, but replaces no other node's key.
@@ -617,11 +639,8 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			b.noteAdvanceLocked(adv)
 
-			fp := wire.Fingerprint(hash)
 			writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, fmt.Sprintf("the broker holds its limit of %d "+
-				"unapproved machine labels, and none can be evicted now. On the broker host, approve this machine with "+
-				"'nitipan broker approve %s', or admit it with 'nitipan broker admit-machine %s'",
-				b.cfg.Limits.UnapprovedLabels, fp, fp))
+				"unapproved machine labels, and none can be evicted now. %s", b.cfg.Limits.UnapprovedLabels, howToAdmit(hash)))
 
 			return
 		}
@@ -662,6 +681,63 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// limitRegistrationLocked charges a registration nobody approved against the limits. It refuses one
+// over a limit, and then reports true.
+func (b *Broker) limitRegistrationLocked(w http.ResponseWriter, label string, nk NodeKey, hash string, source netip.Addr) bool {
+	if b.exemptLocked(label, nk, hash) {
+		return false
+	}
+
+	wait := b.takeRegistrationLocked(source)
+	if wait <= 0 {
+		return false
+	}
+
+	refuseOverLimit(w, hash, wait)
+
+	return true
+}
+
+// howToAdmit tells a refused machine how the broker's owner lets it in past the limits.
+func howToAdmit(hash string) string {
+	fp := wire.Fingerprint(hash)
+
+	return fmt.Sprintf("On the broker host, approve this machine with 'nitipan broker approve %s', or admit it with "+
+		"'nitipan broker admit-machine %s'", fp, fp)
+}
+
+// exemptLocked reports whether a registration is held to no rate limit: its key is approved, approved
+// in advance, or admitted, for this one machine.
+//
+// The same key under another machine ID counts as unapproved. It reads only, so it may run before the
+// sweep.
+func (b *Broker) exemptLocked(label string, nk NodeKey, hash string) bool {
+	if _, held := b.labelHolderLocked(label, nk); held {
+		return false
+	}
+
+	switch pin := b.store.Data().Pins[label]; {
+	case pin.PinnedHash != "":
+		return pin.PinnedHash == hash
+	case pin.Awaiting != "" && fingerprintMatches(hash, pin.Awaiting):
+		return true
+	}
+
+	return b.matchAdvanceLocked(label, nk, hash).covered
+}
+
+// refuseOverLimit answers a registration over a rate limit.
+//
+// The status is one that neither the node nor an ingress reads as anything but "not now": the node
+// gives 401, 403, and 404 meanings of their own, and some ingresses retry a 503 themselves.
+func refuseOverLimit(w http.ResponseWriter, hash string, wait time.Duration) {
+	seconds := int((wait + time.Second - 1) / time.Second)
+
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeErr(w, http.StatusTooManyRequests, wire.CodeUnavailable, fmt.Sprintf("the broker limits how often a machine nobody "+
+		"approved may register, and this one is over the limit. It may try again in %d s. %s", seconds, howToAdmit(hash)))
+}
+
 // labelHolderLocked returns the machine that already has the label, when it is not nk. A deleted label's
 // tombstone holds it as its row did.
 func (b *Broker) labelHolderLocked(label string, nk NodeKey) (LabelRecord, bool) {
@@ -681,6 +757,9 @@ func (b *Broker) labelHolderLocked(label string, nk NodeKey) (LabelRecord, bool)
 // recordRegistrationLocked stores a node's registration under its label, and removes the labels it
 // evicts in the same commit. An approved key was approved on the broker host, so it pins and binds to the
 // owner in that commit too. A store whose owner record is missing pins it alone.
+//
+// A registration that changes nothing stored writes nothing. The times it would move, last contact and
+// last presentation, stay in memory until a save carries them.
 func (b *Broker) recordRegistrationLocked(req wire.Register, label, hash string, approve bool, victims []string,
 	adv advanceMatch) error {
 	nk := NodeKey{MachineID: req.MachineID, UID: req.UID}
@@ -696,32 +775,51 @@ func (b *Broker) recordRegistrationLocked(req wire.Register, label, hash string,
 		next = b.g.clone()
 	}
 
-	b.contacts.touch(label, b.cfg.Now())
+	now := b.cfg.Now()
+	b.contacts.touch(label, now)
 
 	err := b.commit(func(d *Data) error {
+		changed := approve || len(victims) > 0 || adv.changes()
+
 		if len(victims) > 0 {
 			gone = removeLabelsInto(d, next, victims)
 		}
 
 		adv.recordInto(d)
 
-		d.Nodes[nk.String()] = NodeRecord{KeyHash: hash, Label: label, MailCap: req.MailCapability, HTTPS: req.HTTPS}
-		notePending(d, label, hash, b.cfg.Now())
-
-		d.Labels[label] = LabelRecord{
-			MachineID:  req.MachineID,
-			UID:        req.UID,
-			Host:       req.Host,
-			User:       req.User,
-			Derivation: LabelDerivation,
-			LastSeen:   b.cfg.Now(),
+		node := NodeRecord{KeyHash: hash, Label: label, MailCap: req.MailCapability, HTTPS: req.HTTPS}
+		if d.Nodes[nk.String()] != node {
+			d.Nodes[nk.String()] = node
+			changed = true
 		}
 
-		noteScheme(d, hash, req.HTTPS)
+		if notePending(d, label, hash, now) {
+			changed = true
+		}
+
+		row := LabelRecord{MachineID: req.MachineID, UID: req.UID, Host: req.Host, User: req.User, Derivation: LabelDerivation}
+
+		old, seen := d.Labels[label]
+		old.LastSeen = time.Time{}
+
+		if !seen || old != row {
+			changed = true
+		}
+
+		row.LastSeen = now
+		d.Labels[label] = row
+
+		if noteScheme(d, hash, req.HTTPS) {
+			changed = true
+		}
+
+		if !changed {
+			return errUnchanged
+		}
 
 		switch {
 		case approve && hasOwner:
-			senders = b.bindInto(d, next, label, owner, hash, b.cfg.Now())
+			senders = b.bindInto(d, next, label, owner, hash, now)
 		case approve:
 			d.Pins[label] = PinRecord{PinnedHash: hash}
 			consumeAdvanceInto(d, hash)
@@ -733,7 +831,15 @@ func (b *Broker) recordRegistrationLocked(req wire.Register, label, hash string,
 
 		return next.encode(d)
 	})
-	if err != nil {
+
+	switch {
+	case errors.Is(err, errUnchanged):
+		if b.store.Data().Pins[label].PinnedHash == "" {
+			b.presented.touch(label, hash, now)
+		}
+
+		return nil
+	case err != nil:
 		return err
 	}
 
@@ -759,8 +865,8 @@ const (
 
 // noteScheme records the scheme a key reported at registration. Only an https mark gives way, to http.
 // A key that once crossed plain HTTP, or came from a store before scheme reports, keeps its mark, since it
-// may have been read on a plain hop. It runs inside a commit.
-func noteScheme(d *Data, hash string, https bool) {
+// may have been read on a plain hop. It reports whether the mark changed. It runs inside a commit.
+func noteScheme(d *Data, hash string, https bool) bool {
 	cur, seen := d.KeySchemes[hash]
 
 	switch {
@@ -769,6 +875,10 @@ func noteScheme(d *Data, hash string, https bool) {
 	case !https && (!seen || cur == schemeHTTPS):
 		d.KeySchemes[hash] = schemeHTTP
 	}
+
+	now, marked := d.KeySchemes[hash]
+
+	return marked != seen || now != cur
 }
 
 func sameKey(rec NodeRecord, hash string) bool {

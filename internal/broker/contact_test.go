@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -264,5 +265,160 @@ func TestNothingExpiresOrIsEvictedDuringTheGrace(t *testing.T) {
 				t.Fatal("the idle label stayed once the grace was over")
 			}
 		})
+	}
+}
+
+// TestARepeatRegistrationWritesNothing catches a repeat that still stamps the stored times, which
+// made every retry of an unpaired or reconnecting node rewrite the whole store.
+func TestARepeatRegistrationWritesNothing(t *testing.T) {
+	h := newHarness(t, nil)
+	h.register(laptop)
+
+	before := h.writes()
+
+	for range 5 {
+		h.pass(time.Second)
+		h.register(laptop)
+	}
+
+	if got := h.writes() - before; got != 0 {
+		t.Errorf("repeats wrote the store %d times", got)
+	}
+
+	if got := h.b.Pending(); len(got) != 1 || len(got[0].Keys) != 1 || !got[0].Keys[0].At.Equal(h.wall.Now()) {
+		t.Errorf("pending = %+v, want the last presentation at %s", got, h.wall.Now())
+	}
+
+	h.b.mu.Lock()
+	contact, conn := h.b.lastContactLocked(labelFor(laptop)), h.b.nodes[laptop.key()].conn
+	h.b.mu.Unlock()
+
+	if !contact.Equal(h.wall.Now()) || conn != 6 {
+		t.Errorf("last contact %s after %d connections, want %s after 6", contact, conn, h.wall.Now())
+	}
+}
+
+type changedRegistrationTest struct {
+	Name string
+
+	// Change edits the registration that follows the first one.
+	Change func(*wire.Register)
+}
+
+var changedRegistrationTests = []changedRegistrationTest{
+	{Name: "host name", Change: func(r *wire.Register) { r.Host = "renamed" }},
+	{Name: "user name", Change: func(r *wire.Register) { r.User = "renamed" }},
+	{Name: "mail capability", Change: func(r *wire.Register) { r.MailCapability = wire.MailCapability }},
+	{Name: "scheme", Change: func(r *wire.Register) { r.HTTPS = false }},
+}
+
+// TestARegistrationThatChangesSomethingIsWritten catches a comparison that misses a stored field.
+func TestARegistrationThatChangesSomethingIsWritten(t *testing.T) {
+	for _, test := range changedRegistrationTests {
+		t.Run(test.Name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			req := wire.Register{Version: wire.Current, MachineID: laptop.Machine, UID: laptop.UID, User: "u", Host: "h", HTTPS: true}
+
+			if status := h.call(laptop, wire.PathRegister, req, nil); status != http.StatusOK {
+				t.Fatalf("register: status %d", status)
+			}
+
+			before := h.writes()
+			test.Change(&req)
+
+			if status := h.call(laptop, wire.PathRegister, req, nil); status != http.StatusOK {
+				t.Fatalf("register: status %d", status)
+			}
+
+			if got := h.writes() - before; got != 1 {
+				t.Errorf("the change wrote the store %d times, want once", got)
+			}
+		})
+	}
+}
+
+// TestPresentationTimesAreSavedInBatches catches a time that stays in memory for good, which a restart
+// would lose, and a save for each repeat.
+func TestPresentationTimesAreSavedInBatches(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.Limits.ContactSaveInterval = 10 * time.Minute })
+	h.register(laptop)
+
+	hash := keyHash(laptop.Key)
+	before := h.writes()
+
+	h.pass(time.Minute)
+	h.register(laptop)
+	h.b.Sweep()
+
+	if h.writes() != before {
+		t.Fatalf("a repeat within the interval wrote %d times", h.writes()-before)
+	}
+
+	h.pass(10 * time.Minute)
+	h.b.Sweep()
+
+	want := h.wall.Now().Add(-10 * time.Minute)
+	if got := h.data().Pins[labelFor(laptop)].Pending[hash]; h.writes() != before+1 || !got.Equal(want) {
+		t.Errorf("after the interval %d writes stored %s, want one storing %s", h.writes()-before, got, want)
+	}
+}
+
+// TestPendingKeysAreEvictedByLastPresentation catches an eviction by first presentation, which would drop
+// a key the machine went back to and presented a moment ago. A repeat that writes nothing is always from
+// the key holding the node, whose stored time is already the latest, so the order needs no time that is
+// only in memory.
+func TestPendingKeysAreEvictedByLastPresentation(t *testing.T) {
+	h := newHarness(t, nil)
+
+	key := func(i int) nodeID {
+		return nodeID{Machine: laptop.Machine, UID: laptop.UID, Key: fmt.Sprintf("key-%d", i)}
+	}
+
+	for i := range maxPendingKeys {
+		h.pass(time.Second)
+		h.register(key(i))
+	}
+
+	// The first key takes the node back.
+	h.pass(time.Second)
+	h.register(key(0))
+	h.pass(time.Second)
+	h.register(key(maxPendingKeys))
+
+	pending := h.data().Pins[labelFor(laptop)].Pending
+
+	if _, ok := pending[keyHash(key(0).Key)]; !ok {
+		t.Error("the key presented a moment ago was evicted")
+	}
+
+	if _, ok := pending[keyHash(key(1).Key)]; ok || len(pending) != maxPendingKeys {
+		t.Errorf("%d pending keys, want %d without the one presented longest ago", len(pending), maxPendingKeys)
+	}
+}
+
+// TestARefusedPingIsNotContact catches a ping that keeps a waiting machine's label from being the
+// idlest, which would let a host that only pings hold the cap.
+func TestARefusedPingIsNotContact(t *testing.T) {
+	h := newHarness(t, nil)
+	h.register(laptop)
+
+	h.edit(func(d *Data) { d.CrossUserEnabled = true })
+
+	contact := func() time.Time {
+		h.b.mu.Lock()
+		defer h.b.mu.Unlock()
+
+		return h.b.lastContactLocked(labelFor(laptop))
+	}
+
+	was := contact()
+	h.pass(time.Hour)
+
+	if status := h.call(laptop, wire.PathPing, wire.Ping{Version: wire.Current}, nil); status != http.StatusForbidden {
+		t.Fatalf("ping: status %d, want a refusal", status)
+	}
+
+	if got := contact(); !got.Equal(was) {
+		t.Errorf("a refused ping moved last contact from %s to %s", was, got)
 	}
 }

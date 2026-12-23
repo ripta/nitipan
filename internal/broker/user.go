@@ -138,7 +138,7 @@ func (b *Broker) RecordPendingAdmission(issuer, sub, email string, now time.Time
 }
 
 // PairingCodeExpiry is how long a pairing code is valid.
-const PairingCodeExpiry = 10 * time.Minute
+const PairingCodeExpiry = wire.PairingCodeExpiry
 
 // MaxWrongPairingAttempts is how many wrong codes lock a signer out of a label.
 const MaxWrongPairingAttempts = 5
