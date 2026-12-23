@@ -23,3 +23,5 @@ Each bug is a file named `YYYYMMDD-short-name.md`, where the date is when the bu
 | [20261221-key-scheme-ignores-broker-listener](20261221-key-scheme-ignores-broker-listener.md) | A key that crosses a plain hop behind a TLS proxy stays marked as HTTPS, so it does not block turning cross-user features on | open |
 | [20261220-node-text-stored-without-size-limit](20261220-node-text-stored-without-size-limit.md) | The broker stores text from a node, such as a mirrored lease's description, with no size limit | open |
 | [20261221-pending-admission-rewrites-store](20261221-pending-admission-rewrites-store.md) | A repeat sign-in by a person waiting for admission rewrites the whole store | open |
+| [20261223-node-version-has-no-length-limit](20261223-node-version-has-no-length-limit.md) | A registration's node version has no length limit, and the broker logs it whole | open |
+| [20261223-refused-registration-decodes-whole-body](20261223-refused-registration-decodes-whole-body.md) | A refused registration still reads and decodes a body of up to 8 MiB | open |
