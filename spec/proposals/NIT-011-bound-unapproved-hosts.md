@@ -288,7 +288,9 @@ How does the owner approve or admit a machine before its first registration?
 - A label-less entry applies only to a label that is new, forgotten, or whose node already holds the key. It never pins
   or admits a label whose node is registered under another key, since the holder of a key picks the machine ID it
   registers with. It also passes the refusals of `approve <label> <fingerprint>`. A refused match stays waiting and
-  shows the refusal in `pending`
+  shows the refusal in `pending`. The entry is tied to the first machine that presents its key, also when it is refused
+  there. It stays refused for that label until the label is forgotten or removed, or the owner runs the command again.
+  Otherwise a second registration would find the node holding the key that the first one installed
 - An approval is used up when it pins. An admission is kept by fingerprint, not in the label's row, so evicting the
   label does not lose it. It lasts until the owner withdraws it, or a label that presents the key is paired or approved.
   It covers only the first machine that presents the key, per "Admission past the cap"
@@ -300,6 +302,8 @@ Tying an approval and an admission to the first machine that presents the key ca
 first registration, was rejected. It turns the user's advance approval into two steps. A new verb, `expect`, was
 rejected, since it says nothing about admitting. Leaving out listing and withdrawal was rejected, since a mistyped entry
 would stand unseen.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -516,7 +520,7 @@ None.
 
 ### M1: Cap and expire unapproved labels
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Registering more new machine IDs than the cap leaves the number of unapproved labels at the cap
 - A registration or pairing whose field is over its size limit is refused, with no store write
@@ -539,8 +543,8 @@ None.
   connected node. It refuses and lists the labels when several hold the key
 - A label-less approval or admission never applies to a label whose node is registered under another key. A refused
   match stays waiting and `pending` shows why
-- An admission survives the eviction of the label it let in. The same key under another machine ID is held to the cap
-  and the limits, whether it was admitted or approved
+- An admission survives the eviction of the label it let in. The same key under another machine ID is held to the cap,
+  whether it was admitted or approved
 - `nitipan broker withdraw <fingerprint>` removes both kinds of label-less entry and prints what it removed
 - A new command sent to a broker that does not know it says the broker must be restarted. A "not found" that carries
   the broker's error body, such as an unknown label, is reported as that error
@@ -551,6 +555,29 @@ None.
 - An older broker starts on a store with approvals and admissions in advance, and treats those machines as unapproved
 - `docs/operations/broker.md` records the exception to the store version rule. It names each new optional field, the
   advance approvals and admissions, the first-start stamp, and the tombstones, with what a rollback does to each
+
+Amended 2026-12-23; see Decision Log.
+
+**As built:**
+
+- Found and fixed: a node handler checked the node's key before it took the broker's lock. A claim, release, break,
+  fence report, or mail report in flight across a `forget` still wrote the store, and other calls rebuilt the node's
+  in-memory state. Every node write now checks the key again under the lock
+- Event IDs are numbered across the whole broker. Numbering per node would reuse an ID after an eviction, and a node
+  that stayed up would ack the new event without handling it
+- An expired or evicted label's stored request results stay until they expire on their own. M3 removes them with the
+  label
+- The check on a key under another machine ID now covers only the cap. The limits half moved to M2. See the Decision Log
+  entry of 2026-12-23
+- A label that holds a delegation is never expired or evicted, like a label with a live lease. A user can delegate to
+  a label nobody approved, and the delegation takes effect once the label is bound. ADR-08 lets only a proof remove
+  it. See the Decision Log entry of 2026-12-23
+- A forget clears the label from every refused entry
+- Nothing writes a tombstone yet. The broker already refuses a colliding registration against a tombstone or a minimal
+  row, and neither counts toward the cap
+- The older-broker check reads and rewrites the store as an older build would. No test runs an older binary
+- Measured under the race detector: the broker tests take 35 to 47 s across full runs, against 27 s for that package alone before the
+  new tests. The CLI tests take 209 s
 
 ### M2: Rate-limit registrations
 
@@ -579,6 +606,9 @@ None.
 - `docs/operations/broker.md` describes `trusted_proxies`, and says the proxy must append to the forwarded header. It
   names every hop the list must hold for a supported ingress, such as both the front end and the load balancer of GKE's
   HTTP(S) load balancer
+- The same key under another machine ID is held to the limits, whether it was admitted or approved
+
+Amended 2026-12-23; see Decision Log.
 
 ### M3: Bound what an unapproved node can store
 
@@ -738,6 +768,16 @@ None.
   shape one component, and the identifier rule is ADR-05's.
 - 2026-12-21: The user accepted the proposal.
 - 2026-12-23: Scheduled as NIT-011 M1-M5 in queue.md.
+- 2026-12-23 (run best guess): M1's check said that the same key under another machine ID "is held to the cap and the
+  limits, whether it was admitted or approved". The rate limits it names are built in M2, so M1 could not pass it. M1
+  now checks the cap, and M2 gained the check for the limits.
+- 2026-12-23 (run best guess): "Approving or admitting a machine before its first registration" said of a label-less
+  entry that "A refused match stays waiting and shows the refusal in `pending`". It now also says that the entry ties to
+  the first machine even when refused, and how long a refusal lasts. A refusal that never ended left an entry dead after
+  the owner forgot the label, which the same decision says it applies to.
+- 2026-12-23 (run best guess): A label that holds a delegation is never expired or evicted. "What expiry and eviction
+  never touch" says that a removed label had no authority. A delegation can be granted to an unapproved label and takes
+  effect at binding, and ADR-08 lets only a proof revoke it. The user's decision text is unchanged.
 
 ## References
 

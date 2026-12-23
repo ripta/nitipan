@@ -192,8 +192,11 @@ It reads `~/.config/nitipan/broker.json`. The subcommands run on the broker host
 them. See [Running the broker](../operations/broker.md) and [Users and access](../operations/users-and-access.md).
 
 ```
-nitipan broker pending                         # list unapproved labels with fingerprints
+nitipan broker pending                         # list unapproved labels, waiting approvals, and admissions
 nitipan broker approve <label> <fingerprint>   # pin the key, bind the label to the broker owner
+nitipan broker approve <fingerprint>           # approve a machine by its key, before or after it registers
+nitipan broker admit-machine <fingerprint>     # let a machine register past the unapproved label limit
+nitipan broker withdraw <fingerprint>          # remove a waiting approval or admission
 nitipan broker forget <label>                  # unpin a label whose machine was reinstalled
 nitipan broker confirm-upgrade                 # delete the kept v1 file, making rollback impossible
 nitipan broker admissions                      # list people who signed in but are not admitted

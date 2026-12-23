@@ -39,7 +39,8 @@ broker's sign-in page. The page needs an `oidc` block in the broker config. See 
 nitipan broker pending
 ```
 
-Lists every label that is not approved, with the fingerprints of the keys that wait under it. Each label line shows
+Lists every label that is not approved, with the fingerprints of the keys that wait under it. It then lists the
+approvals and admissions that name a key and no label. Each label line shows
 the label, the host, the OS user, and one of these states:
 
 | State                                       | Meaning                                                              |
@@ -49,8 +50,9 @@ the label, the host, the OS user, and one of these states:
 | `approved, with another key waiting`        | The label is approved, and a different key also arrived.             |
 | `forgotten, waiting for a new key`          | You forgot the label. A key listed under it arrived since, and waits. |
 
-Each key line shows its fingerprint and when the broker first saw it. With nothing waiting, it prints
-`every label is approved`.
+Each key line shows its fingerprint and when the key was last presented. Each waiting approval or admission shows its
+fingerprint, when you recorded it, and the machine it is for. It also shows each label it was refused for, and why.
+With nothing waiting, it prints `every label is approved`.
 
 Use it when a new machine's node has run once and you want to approve it. Compare the fingerprint with the one the
 machine prints with `nitipan node fingerprint` before you approve.
@@ -59,9 +61,10 @@ machine prints with `nitipan node fingerprint` before you approve.
 
 ```sh
 nitipan broker approve <label> <fingerprint>
+nitipan broker approve <fingerprint>
 ```
 
-Pins the key with that fingerprint to the label, binds the label to the broker owner, and discards the label's other
+With a label, pins the key with that fingerprint to the label, binds the label to the broker owner, and discards the label's other
 pending keys. A fingerprint is four groups of four hex digits, such as `0123-4567-89ab-cdef`.
 
 When the broker knows the label but no key with that fingerprint has reached it yet, the approval is recorded and
@@ -73,7 +76,44 @@ The broker refuses when:
 - the label is already approved under another key. Forget it first if its machine was reinstalled
 - a coworker bound the label through the sign-in page. Forget it first if you mean to take it over
 
+With no label, you approve a machine by its key alone:
+
+- When one label holds the key, the broker pins it at once, under the same refusals as above.
+- When several labels hold it, the command lists them. Run it again with one of them.
+- When no label holds it, the approval waits. The first machine ID and uid that present the key are approved. That
+  machine can register even when the broker holds its limit of unapproved labels. The approval never applies to a label
+  whose node is registered under another key.
+
+A waiting approval does not expire. It is used up when it pins a label. Remove it with `withdraw`.
+
+An approval or admission can be refused for a label, such as one whose node is registered under another key. It stays
+tied to that machine, and `pending` shows why. It can apply to the label again once you run
+`nitipan broker forget <label>`, or once the label expires or is evicted. Otherwise run the command again once the reason
+is gone, or approve by label.
+
 Use it for your own machines. A coworker binds their machine on the sign-in page instead.
+
+### admit-machine
+
+```sh
+nitipan broker admit-machine <fingerprint>
+```
+
+Lets the first machine ID and uid that present the key register even when the broker holds its limit of unapproved
+labels. It does not approve the machine or bind it to anyone, so a coworker can still pair it to themselves. The
+admission lasts until the label is pinned or you withdraw it. To admit a person, use `admit`.
+
+### withdraw
+
+```sh
+nitipan broker withdraw <fingerprint>
+```
+
+Removes the waiting approval and the waiting admission for the key, and prints each one it removed. Use it when you
+mistyped a fingerprint or no longer want the machine.
+
+Both `admit-machine` and `withdraw`, and `approve` with no label, need a broker as new as the command. An older one
+answers that it does not know the command. Restart the broker to run the new one.
 
 ### forget
 
@@ -144,7 +184,8 @@ nitipan broker bindings
 ```
 
 Lists each user with a bound label: their user label, email, and user ID. Under each user, it lists each label with its
-host, its OS user, when its node was last seen, and when it was bound. Only labels bound now are listed. With none, it
+host, its OS user, when its node last contacted the broker, and when it was bound. The command reads the broker's memory,
+so this time can be newer than the one in the store file. Only labels bound now are listed. With none, it
 prints `no label is bound to a user`.
 
 Use it to find a user's ID before `revoke-user`, or to audit which machines act for whom.
@@ -211,8 +252,11 @@ Use it when a coworker's lease blocks work and its holder cannot release it.
    nitipan broker approve <label> <fingerprint>
    ```
 
-The broker must have seen the label, so the node must run once first. For a label the broker already knows, such as a
-forgotten one, you may approve a fingerprint before its key arrives. The approval then waits for the key.
+To approve by label, the broker must have seen the label, so the node must run once first. To approve before then, run
+`nitipan broker approve <fingerprint>` with no label.
+
+If the node's log says the broker holds its limit of unapproved labels, run `approve` or `admit-machine` with the
+fingerprint from step 2. The node registers on its next attempt.
 
 Until you approve it, the machine can hold leases while cross-user features are off. It can neither send nor receive
 mail. Once cross-user features are on, an unbound label is refused for leases and mail alike.

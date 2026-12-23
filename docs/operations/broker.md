@@ -258,6 +258,45 @@ An older broker refuses to start on a store with a higher major version. It name
 store with the same major and a higher minor, since it cannot rewrite one. Its error says to run the newer broker, or to
 restore the store file from before the upgrade.
 
+### Fields that do not raise the version
+
+The store stays at 2.0 while the broker adds optional fields. An older 2.0 broker starts on such a store. It ignores the
+fields it does not know, and drops them on its next write. A rollback therefore changes this:
+
+| Field                | What it holds                                      | What a rollback does                                     |
+| -------------------- | -------------------------------------------------- | -------------------------------------------------------- |
+| `advance_approvals`  | Approvals made by fingerprint that still wait.     | They are lost. The machine is unapproved. Approve again. |
+| `machine_admissions` | Machines admitted past the cap and not yet paired. | They are lost. Admit the machine again.                  |
+| `contact_stamped`    | When the broker first recorded last contact.       | The next newer broker gives every label a full period.   |
+| `tombstones`         | Machines whose deleted labels stay theirs.         | Nothing writes it yet, so nothing is lost.               |
+
+An older broker also neither caps nor expires unapproved labels.
+
+## Unapproved labels
+
+A label is unapproved while it has no pinned key, awaits no approved fingerprint, and was not forgotten. Any host that
+reaches the broker can make one, so the broker bounds them:
+
+- It holds at most 500 unapproved labels. A new label past that evicts the one that was out of contact the longest.
+- It removes an unapproved label after 90 days with no contact.
+- It never evicts or expires a label with a live lease, an open event stream, or a delegation. A lapsed lease does not
+  protect one. A delegation is authority a user granted by signing in, so only that user or a broker-host command
+  removes it.
+- It evicts and expires nothing for one lease term after it starts or the host wakes, so that connected nodes can come
+  back first.
+
+When nothing can be evicted, a registration that needs a new label is refused. The node's log shows the refusal, which
+names `nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. See
+[Users and access](users-and-access.md). Labels the store already holds are never refused for the cap.
+
+Removing a label removes its node, its pending keys, its pairing code, and its lapsed leases. The same node makes the
+label again when it next registers.
+
+A registration's machine ID, host name, and user name are each at most 256 bytes. A pairing hash is at most 128 bytes.
+A longer value is refused and nothing is stored.
+
+The broker saves each node's last contact at most once an hour, or sooner when it writes the store for another reason.
+
 ## Backup and restore
 
 ### What to back up

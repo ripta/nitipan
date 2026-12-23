@@ -830,6 +830,7 @@ func TestTheNetworkHandlerServesNoApprovalRoute(t *testing.T) {
 	adminPaths := []string{
 		AdminPathPending, AdminPathApprove, AdminPathForget, AdminPathConfirmUpgrade, AdminPathAdmissions, AdminPathAdmit,
 		AdminPathLink, AdminPathBindings, AdminPathRevokeUser, AdminPathCrossUser, AdminPathBreak,
+		AdminPathApproveFingerprint, AdminPathAdmitMachine, AdminPathWithdraw,
 		"/v1/approve", "/v1/forget", "/v1/pending",
 	}
 

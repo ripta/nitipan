@@ -52,6 +52,9 @@ type harness struct {
 	wall  *wallClock
 	srv   *httptest.Server
 	path  string
+
+	// configure is the test's change to the config, which restart applies again.
+	configure func(*Config)
 }
 
 const testTerm = 5 * time.Minute
@@ -81,7 +84,7 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 
 	t.Cleanup(srv.Close)
 
-	return &harness{t: t, b: b, store: store, clock: clock, wall: wall, srv: srv, path: path}
+	return &harness{t: t, b: b, store: store, clock: clock, wall: wall, srv: srv, path: path, configure: mutate}
 }
 
 type nodeID struct {
@@ -238,10 +241,48 @@ func (h *harness) restart(restore []byte) {
 	h.t.Cleanup(func() { _ = store.Close() })
 
 	h.store = store
-	h.b = New(Config{Store: store, Term: testTerm, Keepalive: 20 * time.Millisecond, Clock: h.clock, Now: h.wall.Now, Version: "test"})
+	cfg := Config{Store: store, Term: testTerm, Keepalive: 20 * time.Millisecond, Clock: h.clock, Now: h.wall.Now, Version: "test"}
+	if h.configure != nil {
+		h.configure(&cfg)
+	}
+
+	h.b = New(cfg)
 	h.srv = httptest.NewServer(h.b.Handler())
 
 	h.t.Cleanup(h.srv.Close)
+}
+
+// writes is how many times the store file was written since the store opened.
+func (h *harness) writes() int64 {
+	return h.store.writes.Load()
+}
+
+// pass moves both clocks forward by d, as time the host was awake.
+func (h *harness) pass(d time.Duration) {
+	h.clock.Advance(d)
+	h.wall.Set(h.wall.Now().Add(d))
+}
+
+// pastGrace moves past the grace that follows a start or a wake, so labels may expire and be evicted.
+func (h *harness) pastGrace() {
+	h.pass(testTerm + time.Second)
+}
+
+// edit changes the stored state directly, for setup a test cannot reach through the broker's routes.
+func (h *harness) edit(fn func(*Data)) {
+	h.t.Helper()
+
+	h.b.mu.Lock()
+	defer h.b.mu.Unlock()
+
+	err := h.b.commit(func(d *Data) error {
+		fn(d)
+
+		return nil
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // admin sends one request to the admin socket's handler, as a broker-host command does.

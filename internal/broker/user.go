@@ -232,6 +232,7 @@ func (b *Broker) bindInto(d *Data, s *gstate, label string, user UserRecord, has
 	}
 
 	d.Pins[label] = PinRecord{PinnedHash: hash}
+	consumeAdvanceInto(d, hash)
 	delete(d.PairingCodes, label)
 
 	if rec, ok := d.Nodes[nk.String()]; ok {

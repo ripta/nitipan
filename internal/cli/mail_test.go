@@ -693,6 +693,30 @@ func TestTheApprovalCommandsReachTheBrokerOnlyThroughItsAdminSocket(t *testing.T
 	wantStatus(t, bindings, exitcode.OK)
 	wantContains(t, "stdout", bindings.Stdout, owner.UserLabel, "user "+owner.ID, label, "last seen ")
 
+	// A machine can be admitted and approved by its key alone, listed, and withdrawn.
+	const unseen = "aaaa-bbbb-cccc-dddd"
+
+	admitted := run("broker", "admit-machine", unseen)
+	wantStatus(t, admitted, exitcode.OK)
+	wantContains(t, "stdout", admitted.Stdout, "admitted the machine with key "+unseen)
+
+	advance := run("broker", "approve", unseen)
+	wantStatus(t, advance, exitcode.OK)
+	wantContains(t, "stdout", advance.Stdout, "No label holds it yet", "no agent session runs as this OS")
+
+	waiting := run("broker", "pending")
+	wantContains(t, "stdout", waiting.Stdout, "admission of key "+unseen, "approval of key "+unseen,
+		"for the first machine that presents it")
+
+	withdrawn := run("broker", "withdraw", unseen)
+	wantStatus(t, withdrawn, exitcode.OK)
+	wantContains(t, "stdout", withdrawn.Stdout, "withdrew the admission of key "+unseen, "withdrew the approval of key "+unseen)
+
+	// The broker's own "not found" is reported as its error, not as an older broker.
+	nothing := run("broker", "withdraw", unseen)
+	wantStatus(t, nothing, exitcode.Error)
+	wantContains(t, "stderr", nothing.Stderr, "no approval or admission is waiting")
+
 	wantContains(t, "stdout", run("broker", "admissions").Stdout, "no one is waiting for admission")
 
 	if err := mw.f.b.RecordPendingAdmission("https://issuer.test", "coworker-sub", "coworker@example.com", time.Now()); err != nil {
@@ -750,7 +774,8 @@ func TestTheApprovalCommandsReachTheBrokerOnlyThroughItsAdminSocket(t *testing.T
 	}
 
 	for _, k := range p.Kinds {
-		if strings.Contains(k, "approve") || strings.Contains(k, "forget") || strings.Contains(k, "pending") {
+		if strings.Contains(k, "approve") || strings.Contains(k, "forget") || strings.Contains(k, "pending") ||
+			strings.Contains(k, "admit") || strings.Contains(k, "withdraw") {
 			t.Errorf("the node serves the handoff kind %q", k)
 		}
 	}

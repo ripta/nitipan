@@ -146,12 +146,11 @@ func (b *Broker) handleMailSend(w http.ResponseWriter, r *http.Request, key Node
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	rec, nodeOK := b.store.Data().Nodes[key.String()]
-	if !nodeOK {
-		writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "this node is not registered")
-
+	if !b.stillRegisteredLocked(w, r, key) {
 		return
 	}
+
+	rec := b.store.Data().Nodes[key.String()]
 
 	if status, code, msg := b.checkSenderLocked(key, rec, req); code != "" {
 		writeErr(w, status, code, msg)
@@ -618,6 +617,10 @@ func (b *Broker) handleMailAck(w http.ResponseWriter, r *http.Request, key NodeK
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
+
 	label := b.store.Data().Nodes[key.String()].Label
 	now := b.cfg.Now()
 
@@ -728,6 +731,10 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
 
 	label := b.store.Data().Nodes[key.String()].Label
 	now := b.cfg.Now()

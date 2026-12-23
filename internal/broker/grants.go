@@ -162,7 +162,7 @@ func (b *Broker) startGrants() error {
 
 	now := b.cfg.Clock.Now()
 	b.graceUntil = now + b.cfg.Term
-	b.lastSweep = now
+	b.lastMono, b.lastAwake, b.lastSave = now, b.cfg.Awake.Now(), now
 
 	for id, g := range s.grants {
 		if g.State == wire.StateLive {
@@ -192,9 +192,10 @@ func (b *Broker) Sweep() {
 
 func (b *Broker) sweepLocked() {
 	now := b.cfg.Clock.Now()
-	b.lastSweep = now
 
+	b.noticeSleepLocked(now)
 	b.sweepMailLocked()
+	b.saveContactsLocked(now)
 
 	if now < b.graceUntil {
 		return
@@ -221,15 +222,21 @@ func (b *Broker) sweepLocked() {
 		}
 	}
 
-	if len(lapse)+len(drop)+len(stale) == 0 {
+	expired := b.expiredLocked(lapse, wall)
+
+	if len(lapse)+len(drop)+len(stale)+len(expired) == 0 {
 		return
 	}
 
 	sort.Strings(lapse)
 
-	err := b.mutate(func(s *gstate) error {
+	next := b.g.clone()
+
+	var gone removedLabels
+
+	err := b.commit(func(d *Data) error {
 		for _, id := range lapse {
-			g := s.grants[id]
+			g := next.grants[id]
 			g.State = wire.StateLapsed
 			g.Revision++
 			g.LapsedMillis = wall.UnixMilli()
@@ -237,29 +244,57 @@ func (b *Broker) sweepLocked() {
 		}
 
 		for _, id := range drop {
-			delete(s.grants, id)
+			delete(next.grants, id)
 		}
 
 		for _, k := range stale {
-			delete(s.outcomes, k)
+			delete(next.outcomes, k)
 		}
 
-		return nil
+		gone = removeLabelsInto(d, next, expired)
+
+		return next.encode(d)
 	})
 	if err != nil {
 		return
 	}
 
+	b.g = next
+	b.removedLocked(gone)
+
 	for _, id := range lapse {
-		b.announceLocked(b.g.grants[id])
+		if g, ok := b.g.grants[id]; ok {
+			b.announceLocked(g)
+		}
 	}
 }
 
+// noticeSleepLocked starts a new grace when the host slept since the last sweep: the monotonic clock
+// counted time that the awake clock did not. Every sweep checks, and not only the timer's, so a request
+// handled right after a wake expires nothing.
+func (b *Broker) noticeSleepLocked(now time.Duration) {
+	awake := b.cfg.Awake.Now()
+	slept := (now - b.lastMono) - (awake - b.lastAwake)
+	b.lastMono, b.lastAwake = now, awake
+
+	if slept > 2*b.sweepEvery() {
+		b.graceUntil = now + b.cfg.Term
+	}
+}
+
+// sweepEvery is how often the sweeper runs.
+func (b *Broker) sweepEvery() time.Duration { return max(b.cfg.Term/10, 10*time.Millisecond) }
+
+// awakeClock reads Go's monotonic clock, which stops while the host sleeps.
+type awakeClock struct{ start time.Time }
+
+func (c awakeClock) Now() time.Duration { return time.Since(c.start) }
+
 // unseen reports whether the lease's label has not been seen for 30 days.
 func (b *Broker) unseen(g *grant, wall time.Time) bool {
-	row, ok := b.store.Data().Labels[g.Node]
+	last := b.lastContactLocked(g.Node)
 
-	return ok && !row.LastSeen.IsZero() && wall.Sub(row.LastSeen) > UnseenLabelTTL
+	return !last.IsZero() && wall.Sub(last) > UnseenLabelTTL
 }
 
 // announceLocked queues the lease's new state for its node. The reply to a call can arrive before or
@@ -492,6 +527,10 @@ func (b *Broker) handleClaim(w http.ResponseWriter, r *http.Request, node NodeKe
 	defer b.mu.Unlock()
 
 	b.sweepLocked()
+
+	if !b.stillRegisteredLocked(w, r, node) {
+		return
+	}
 
 	if !validRequestID(req.ID) {
 		writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, "the claim names no usable ID")
@@ -732,6 +771,10 @@ func (b *Broker) handleRenew(w http.ResponseWriter, r *http.Request, node NodeKe
 
 	b.sweepLocked()
 
+	if !b.stillRegisteredLocked(w, r, node) {
+		return
+	}
+
 	ns := b.node(node)
 	b.beatIfStreaming(ns)
 
@@ -835,6 +878,10 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 
 	b.sweepLocked()
 
+	if !b.stillRegisteredLocked(w, r, node) {
+		return
+	}
+
 	if !validRequestID(req.RequestID) {
 		writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, "the release names no usable request ID")
 
@@ -914,6 +961,10 @@ func (b *Broker) handleBreak(w http.ResponseWriter, r *http.Request, node NodeKe
 	defer b.mu.Unlock()
 
 	b.sweepLocked()
+
+	if !b.stillRegisteredLocked(w, r, node) {
+		return
+	}
 
 	if !validRequestID(req.RequestID) {
 		writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, "the break names no usable request ID")
@@ -1014,7 +1065,7 @@ func (b *Broker) endForOwnerLocked(w http.ResponseWriter, node NodeKey, requestI
 // The report grants nothing. It can only raise the counter, within a bound, so a forged report at worst
 // skips token values. No ref, lease, or holder changes on its word, which is why the request handoff may
 // carry it without a proof the session cannot make.
-func (b *Broker) handleFence(w http.ResponseWriter, r *http.Request, _ NodeKey) {
+func (b *Broker) handleFence(w http.ResponseWriter, r *http.Request, node NodeKey) {
 	var req wire.FenceReport
 
 	if !decodeBody(w, r, &req, func() wire.Version { return req.Version }) {
@@ -1029,6 +1080,10 @@ func (b *Broker) handleFence(w http.ResponseWriter, r *http.Request, _ NodeKey) 
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if !b.stillRegisteredLocked(w, r, node) {
+		return
+	}
 
 	verdict := wire.FenceKnown
 
@@ -1141,13 +1196,10 @@ func (b *Broker) afterSnapshot(node NodeKey, acked []string) []wire.Lease {
 	return b.leasesLocked(func(g *grant) bool { return g.nodeKey() == node })
 }
 
-// RunSweeper lapses leases on a timer until ctx ends. A gap between ticks that the monotonic clock
-// counts and Go's own clock does not is a sleep, and it starts a new grace.
+// RunSweeper sweeps on a timer until ctx ends.
 func (b *Broker) RunSweeper(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-
-	lastMono, lastGo := b.cfg.Clock.Now(), time.Now()
 
 	for {
 		select {
@@ -1156,14 +1208,6 @@ func (b *Broker) RunSweeper(ctx context.Context, every time.Duration) {
 		case <-b.done:
 			return
 		case <-tick.C:
-			mono, goNow := b.cfg.Clock.Now(), time.Now()
-
-			if slept := (mono - lastMono) - goNow.Sub(lastGo); slept > 2*every {
-				b.Wake()
-			}
-
-			lastMono, lastGo = mono, goNow
-
 			b.Sweep()
 		}
 	}
