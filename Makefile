@@ -85,11 +85,17 @@ fmt: ## Format the Go source in place
 fmt-check: ## Verify formatting without modifying files
 	bin/golangci-lint fmt --diff ./...
 
-# The Linux code paths are checked only by fixture tests and this cross-compile. The vet runs with
-# cgo off because no Linux C toolchain is assumed on the machine that runs it.
+# The Linux code paths are checked only by fixture tests, this cross-compile, and the lint below. The
+# vet runs with cgo off because no Linux C toolchain is assumed on the machine that runs it.
 .PHONY: vet-linux
 vet-linux: ## Vet the Linux build, for example make vet-linux LINUX_ARCH=arm64
 	GOOS=linux GOARCH=$(LINUX_ARCH) CGO_ENABLED=0 $(GO) vet ./...
+
+# Cloud Build lints on Linux. A type differs by platform there, so a conversion that macOS needs can
+# be one Linux reports as unnecessary. This lint shows that before a build does.
+.PHONY: lint-linux
+lint-linux: ## Lint the Linux build, for example make lint-linux LINUX_ARCH=arm64
+	GOOS=linux GOARCH=$(LINUX_ARCH) CGO_ENABLED=0 bin/golangci-lint run ./...
 
 ##@ Live checks
 
@@ -121,4 +127,4 @@ live-fence-hosts: ## Probe which git hosts take a nitipan push, e.g. make live-f
 ##@ CI
 
 .PHONY: ci
-ci: fmt-check lint vet-linux test build ## Run exactly what CI runs
+ci: fmt-check lint vet-linux lint-linux test build ## Run exactly what CI runs

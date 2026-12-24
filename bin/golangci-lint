@@ -21,7 +21,8 @@ if [ ! -f "${CACHE_BIN}" ]; then
   GOBIN_TMP=$(mktemp -d)
   trap 'rm -rf "${GOBIN_TMP}"' EXIT
 
-  GOBIN="${GOBIN_TMP}" go install -v "${GOBIN_PKG}@${GOBIN_VERSION}"
+  # The linter runs here even when it checks another platform, and go refuses a cross-install into GOBIN.
+  GOOS="" GOARCH="" GOBIN="${GOBIN_TMP}" go install -v "${GOBIN_PKG}@${GOBIN_VERSION}"
   mv "${GOBIN_TMP}/${GOBIN_NAME}" "${CACHE_BIN}"
 fi
 
