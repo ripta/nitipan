@@ -28,3 +28,5 @@ Each bug is a file named `YYYYMMDD-short-name.md`, where the date is when the bu
 | [20261223-atomic-write-leaves-temp-file-in-state-root](20261223-atomic-write-leaves-temp-file-in-state-root.md) | A crash during an atomic write leaves a temp file in the state root that nothing sweeps | open |
 | [20261223-node-files-skip-the-format-marker](20261223-node-files-skip-the-format-marker.md) | The node's own files are written without the format marker check ADR-04 describes | open |
 | [20261223-broker-commands-print-control-characters](20261223-broker-commands-print-control-characters.md) | Broker-host commands print node and provider text with control characters intact | open |
+| [20261223-list-stalls-against-its-own-node](20261223-list-stalls-against-its-own-node.md) | `nitipan list` waits 5 seconds on a lock its own node needs | open |
+| [20261223-unbound-label-loses-lapsed-leases-with-cross-user-on](20261223-unbound-label-loses-lapsed-leases-with-cross-user-on.md) | An unbound label loses its lapsed leases after 30 days with cross-user features on | open |
