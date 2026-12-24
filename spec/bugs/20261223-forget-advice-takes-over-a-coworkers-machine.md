@@ -39,7 +39,7 @@ Traced from the code on 2026-12-23, in the final review of NIT-012 M1 to M3. Not
 Expected: the advice sends a coworker's machine to `nitipan node pair` and the sign-in page. Actual, by the trace: the
 machine is bound to the owner, and the coworker's mail, delegations, and leases are gone from it.
 
-The docs gave the same advice in six places. They were corrected on 2026-12-23.
+The docs gave the same advice in five passages. They were corrected on 2026-12-23.
 
 ## Fix
 
