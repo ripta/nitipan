@@ -1,6 +1,6 @@
 # NIT-011: Bound What an Unapproved Host Can Do to the Broker
 
-**Status:** accepted
+**Status:** implemented
 **Created:** 2026-12-20
 **Updated:** 2026-12-23
 
