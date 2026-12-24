@@ -14,7 +14,8 @@
 
 - NIT-004 — "Unapproved labels are capped and expire" and "Deleting a forgotten label" remove rows from the seen-label
   table, which NIT-004 only ever adds to. An address whose label was removed then fails with NIT-004's unknown-label error
-- NIT-006 — "Deleting a forgotten label" drops the record of the label's last bound user, which NIT-006 uses to notice a
+- NIT-006 — "The sign-in page is bounded too" caps and expires the pending admissions that NIT-006 records, and records
+  none with an oversize issuer, sub, or email. "Deleting a forgotten label" drops the record of the label's last bound user, which NIT-006 uses to notice a
   new user. It also drops the delegations that NIT-006 keeps on a forgotten label, and a delegation is then granted only
   to a label the broker knows. "Admission past the cap" keeps its pairing flow working while the cap is full
 - NIT-007 — "Unapproved labels are capped and expire" lets the owner approve a fingerprint before the broker has seen
@@ -267,12 +268,17 @@ Amended 2026-12-23; see Decision Log.
 
 Are pending admissions and unfinished sign-ins capped too?
 
-- Pending admissions have a cap and an expiry. At the cap, the oldest goes. `nitipan broker admit` takes the issuer,
-  sub, and email directly, so a lost record never blocks an admission
+- Pending admissions have a cap and an expiry. At the cap, the one whose first sign-in is oldest goes. The expiry
+  counts from the first sign-in too. `nitipan broker admit` takes the issuer, sub, and email directly, so a lost record
+  never blocks an admission
+- A sign-in whose issuer, sub, or email is over its size limit is not recorded. The page shows the person all three, so
+  the owner can still admit them
 - A sign-in by someone who is already pending writes nothing. Today it rewrites the whole store each time, as
   `spec/bugs/20261221-pending-admission-rewrites-store.md` records
-The bug this proposal fixes already names the uncapped pending admissions, so this is not an addition. Unfinished
-sign-ins are a decision of their own, below.
+The bug this proposal fixes already names the uncapped pending admissions, so the cap and the expiry are not an
+addition. The size limit is one. Unfinished sign-ins are a decision of their own, below.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -359,6 +365,7 @@ different value. A busy office behind one address approves or admits its machine
 | Other writing calls from one source | 100 at once, then 10 a second |
 | Other writing calls from all sources | 3,000 a minute |
 | Pending admissions | 1,000, each expiring after 30 days |
+| Issuer, sub, and email of a pending admission | 256 bytes each |
 | Unfinished sign-ins | 10,000 |
 
 A field's size is the bytes of its decoded text. The sizes of the whole claim and the stored result are their marshaled
@@ -775,7 +782,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M5: Bound the sign-in page
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Signing in as more new people than the cap leaves the pending admissions at the cap, without the oldest
 - A pending admission expires
@@ -784,6 +791,29 @@ Amended 2026-12-23; see Decision Log.
 - `nitipan broker admit` admits a person whose pending record expired or was evicted
 - A sign-in by someone already pending causes no store write
 - Starting more sign-ins than the cap leaves the unfinished sign-ins at the cap, and a new sign-in still starts
+
+**As built:**
+
+- Found and fixed: a repeat sign-in by a pending person rewrote the store. See
+  `spec/bugs/20261221-pending-admission-rewrites-store.md`
+- The page shows a person who is not admitted their issuer, sub, and email as text, and builds no command from them
+- Each new person still writes the store once. More people than the cap, signing in in turn, write every time. No
+  decision limits the sign-in callback
+- A person who is not admitted gives up their unfinished sign-in at the callback. Every other one counts, a finished one
+  whose form is not submitted included
+- At the cap, an unfinished sign-in goes before a finished one. See the Decision Log entry of 2026-12-23
+- Unfinished sign-ins expire on the broker's clock, at each start and sweep. The timer that ran for them never ended,
+  and a callback never checked the expiry
+- Found and fixed: two callbacks with one state could both exchange the code
+- Found and fixed: each form submit, which needs no login, compared its token with every sign-in held. The token is now
+  looked up. No test fails on the old cost
+- `admit` after a lost record already worked, and now has its test
+- `nitipan broker admissions` still prints the identity provider's text to the terminal as sent, control characters
+  included. See `spec/bugs/20261223-broker-commands-print-control-characters.md`
+- NIT-006 took a "Superseded in part by NIT-011" marker on "Identity mechanism"
+- The bug's repro is a test. It leaves every record but the plain-HTTP marks at the label cap
+- Measured under the race detector: across three `make ci` runs, the broker tests take 51 to 76 s, the node tests 38 to
+  39 s, and the CLI tests 213 to 264 s
 
 ## Decision Log
 
@@ -1053,6 +1083,18 @@ Amended 2026-12-23; see Decision Log.
   said "A deleted label is covered by its tombstone", with no exception. It now names both.
 - 2026-12-23 (run best guess): A tombstone records the label derivation version, per ADR-05 P5. It is one optional
   field, so the store keeps its version.
+- 2026-12-23 (run best guess): "The sign-in page is bounded too" said "At the cap, the oldest goes". A repeat sign-in
+  writes nothing, so oldest means the earliest first sign-in, and the expiry counts from it. A person who keeps signing
+  in is dropped after 30 days and listed anew at their next sign-in.
+- 2026-12-23 (run best guess, addition): A pending admission whose issuer, sub, or email is over 256 bytes is not
+  recorded. The identity provider chooses that text, so a cap on records alone did not bound their bytes. The limits
+  table gained the row.
+- 2026-12-23 (run best guess): "Unfinished sign-ins are capped as a memory bound" says "At the cap, the oldest goes".
+  The broker keeps a sign-in in memory from its start until its form is submitted, and one cap counts them all. At the
+  cap, the oldest unfinished sign-in goes. A finished one goes only when no unfinished one is left. A finished one
+  belongs to an admitted person who has a form open, so a flood of starts from outside cannot take that form away.
+  Evicting by age alone let about 34 starts a second do it to a person who took five minutes over the form. The sign-in
+  of a person who is not admitted is removed at the callback. The text is the user's and is unchanged.
 
 ## References
 

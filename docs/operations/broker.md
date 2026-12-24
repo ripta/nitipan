@@ -451,6 +451,30 @@ lease within its term. Such a release still draws on the limit, and so does a sn
 `not_renewed` for that lease, and the other leases in the same call are renewed. So does an item whose liveness the
 broker does not know. An approved node is held to no rate. The broker logs the number of refusals about twice a minute.
 
+## Sign-in limits
+
+Anyone who reaches the broker can start a sign-in, and anyone with an account at the identity provider can finish one.
+These limits bound what either can make the broker keep. They are built in.
+
+| Limit                                                     | Value                                |
+| --------------------------------------------------------- | ------------------------------------ |
+| People waiting for admission                              | 1,000, each for 30 days              |
+| Issuer, `sub`, and email of a person waiting, each        | 256 bytes                            |
+| Unfinished sign-ins                                       | 10,000, each for 15 minutes          |
+
+The people waiting are in the store. See [admissions](users-and-access.md#admissions) for which one goes at the cap.
+
+The sign-ins are held in memory, so a restart drops them. A sign-in is unfinished from its start until the identity
+provider's answer reaches the broker. A finished one stays until its form is submitted. The cap counts both.
+
+At the cap, a new sign-in pushes out the oldest unfinished one, whose callback is then refused. A finished one goes only
+when no unfinished one is left. So a flood of starts from outside cannot take away a form already shown. Only an admitted
+person gets a form.
+
+A flood can still lock out people who are between their start and the provider's answer. With few forms open, 10,000
+starts have to arrive in that time. At about 200 starts a second, anyone who takes more than 50 seconds at the provider
+is locked out, for as long as the flood goes on.
+
 ## Backup and restore
 
 ### What to back up

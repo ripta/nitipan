@@ -317,6 +317,129 @@ func TestTwoHostsBehindATrustedProxyAreTwoSources(t *testing.T) {
 	}
 }
 
+// registerPatiently registers n as a node that waits out each refusal for as long as the broker asks.
+func (h *harness) registerPatiently(n nodeID) {
+	h.t.Helper()
+
+	for range 10 {
+		status, retry, refusal := h.registerFrom(oneSource, n)
+
+		switch status {
+		case http.StatusOK:
+			return
+		case http.StatusTooManyRequests:
+			seconds, err := strconv.Atoi(retry)
+			if err != nil {
+				h.t.Fatalf("Retry-After %q: %v", retry, err)
+			}
+
+			h.pass(time.Duration(seconds) * time.Second)
+		default:
+			h.t.Fatalf("registering %s: status %d: %s", n.Machine, status, refusal.Message)
+		}
+	}
+
+	h.t.Fatalf("%s was refused too often", n.Machine)
+}
+
+// records counts the entries of each map and list at the top level of the stored form, and the pending
+// keys across all pins. A collection added later is counted too. A single value, such as a counter, and
+// what nests inside an entry are not.
+func (h *harness) records() map[string]int {
+	h.t.Helper()
+
+	d := h.data()
+
+	raw, err := json.Marshal(d)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		h.t.Fatal(err)
+	}
+
+	out := map[string]int{}
+
+	for name, field := range fields {
+		var entries map[string]json.RawMessage
+
+		var items []json.RawMessage
+
+		switch {
+		case json.Unmarshal(field, &entries) == nil:
+			out[name] = len(entries)
+		case json.Unmarshal(field, &items) == nil:
+			out[name] = len(items)
+		}
+	}
+
+	for _, pin := range d.Pins {
+		out["pending_keys"] += len(pin.Pending)
+	}
+
+	return out
+}
+
+// TestTheRegistrationFloodFromTheBugLeavesTheStoreAtItsBound drives the flood that showed the store
+// growing without bound: many keys under one machine ID, then many machine IDs.
+//
+// The label cap and the pending-key cap have tests of their own. This one proves that no collection in the
+// store grows with a registration flood through the handler, under the default rate limits, apart from the
+// mark kept for every key. It catches a record added later that nothing bounds.
+//
+// It cannot see a collection that only another call grows, such as a claim or a sign-in, or the size of an
+// entry.
+func TestTheRegistrationFloodFromTheBugLeavesTheStoreAtItsBound(t *testing.T) {
+	const (
+		labels = 10
+		keys   = 200
+		first  = 30
+		more   = 20
+	)
+
+	h := newHarness(t, func(c *Config) { c.Limits.UnapprovedLabels = labels })
+	h.pastGrace()
+
+	for i := range keys {
+		h.registerPatiently(nodeID{Machine: "one", UID: 501, Key: "key-one-" + strconv.Itoa(i)})
+	}
+
+	one := h.records()
+	if one["labels"] != 1 || one["nodes"] != 1 || one["pending_keys"] != maxPendingKeys || one["key_schemes"] != keys {
+		t.Fatalf("after one machine: %v", one)
+	}
+
+	for i := range first {
+		h.registerPatiently(machine(i))
+	}
+
+	full := h.records()
+	if full["labels"] != labels || full["nodes"] != labels || full["pins"] != labels {
+		t.Fatalf("after many machines: %v, want %d labels, nodes, and pins", full, labels)
+	}
+
+	for i := range more {
+		h.registerPatiently(machine(first + i))
+	}
+
+	for name, count := range h.records() {
+		want := full[name]
+		if name == "key_schemes" {
+			want += more
+		}
+
+		if count > want || (name == "key_schemes" && count != want) {
+			t.Errorf("after more machines, %s holds %d entries, want at most %d", name, count, want)
+		}
+	}
+
+	if got := h.stateCount(); got > labels {
+		t.Errorf("%d nodes held in memory, want at most %d", got, labels)
+	}
+}
+
 // TestEveryUnapprovedLabelComesBackWithinATermAfterARestart catches limits, or a charge on repeats,
 // that leave a full cap of labels unable to reconnect inside the grace.
 func TestEveryUnapprovedLabelComesBackWithinATermAfterARestart(t *testing.T) {

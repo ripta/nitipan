@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +42,9 @@ var (
 
 	// ErrNotAdmitted means no user is admitted under the issuer plus sub, or the admission was removed.
 	ErrNotAdmitted = errors.New("not admitted")
+
+	// ErrAdmissionTooLong means a sign-in's issuer, sub, or email is too long to keep as a pending admission.
+	ErrAdmissionTooLong = errors.New("too long to record as a pending admission")
 )
 
 // issuerSubKey returns the key for IssuerSubs map.
@@ -113,24 +117,92 @@ func (b *Broker) LinkIssuerSub(issuer, sub, userID string) error {
 }
 
 // RecordPendingAdmission records an unadmitted issuer plus sub that signed in.
+//
+// Someone already recorded causes no write, so their record keeps its first sign-in and the email they had
+// then.
+//
+// A new record at the cap replaces the one whose first sign-in is oldest.
 func (b *Broker) RecordPendingAdmission(issuer, sub, email string, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	key := issuerSubKey(issuer, sub)
+	d := b.store.Data()
 
-	if _, ok := b.store.Data().IssuerSubs[key]; ok {
+	if _, ok := d.IssuerSubs[key]; ok {
 		return nil
 	}
 
+	// An expired record the sweep has not dropped yet is replaced, not counted as already there.
+	if rec, ok := d.PendingAdmissions[key]; ok && !b.admissionExpired(rec, now) {
+		return nil
+	}
+
+	if max(len(issuer), len(sub), len(email)) > b.cfg.Limits.AdmissionField {
+		return ErrAdmissionTooLong
+	}
+
+	due := b.dueAdmissions(d, now, 1)
+
 	return b.commit(func(d *Data) error {
-		if _, ok := d.PendingAdmissions[key]; !ok {
-			d.PendingAdmissions[key] = AdmissionRecord{
-				Issuer:    issuer,
-				Sub:       sub,
-				Email:     email,
-				FirstSeen: now,
-			}
+		for _, k := range due {
+			delete(d.PendingAdmissions, k)
+		}
+
+		d.PendingAdmissions[key] = AdmissionRecord{Issuer: issuer, Sub: sub, Email: email, FirstSeen: now}
+
+		return nil
+	})
+}
+
+func (b *Broker) admissionExpired(rec AdmissionRecord, wall time.Time) bool {
+	return wall.Sub(rec.FirstSeen) > b.cfg.Limits.PendingAdmissionExpiry
+}
+
+// dueAdmissions lists the pending admissions to drop before adding more of them: every expired one, then
+// the oldest of the rest until the cap has room.
+func (b *Broker) dueAdmissions(d *Data, wall time.Time, adding int) []string {
+	var due []string
+
+	for key, rec := range d.PendingAdmissions {
+		if b.admissionExpired(rec, wall) {
+			due = append(due, key)
+		}
+	}
+
+	// Every handler's sweep comes through here, so the rest is listed only when some of it has to go.
+	excess := len(d.PendingAdmissions) - len(due) + adding - b.cfg.Limits.PendingAdmissions
+	if excess <= 0 {
+		return due
+	}
+
+	var kept []string
+
+	for key, rec := range d.PendingAdmissions {
+		if !b.admissionExpired(rec, wall) {
+			kept = append(kept, key)
+		}
+	}
+
+	slices.SortFunc(kept, func(x, y string) int {
+		return cmp.Or(d.PendingAdmissions[x].FirstSeen.Compare(d.PendingAdmissions[y].FirstSeen), cmp.Compare(x, y))
+	})
+
+	return append(due, kept[:min(excess, len(kept))]...)
+}
+
+// sweepAdmissionsLocked drops the expired pending admissions, and any over the cap that a store written
+// before the cap holds.
+func (b *Broker) sweepAdmissionsLocked(wall time.Time) {
+	due := b.dueAdmissions(b.store.Data(), wall, 0)
+	if len(due) == 0 {
+		return
+	}
+
+	// A failed write stops the broker, which is all there is to do about it here.
+	_ = b.commit(func(d *Data) error {
+		for _, key := range due {
+			delete(d.PendingAdmissions, key)
 		}
 
 		return nil

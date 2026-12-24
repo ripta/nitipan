@@ -1,6 +1,6 @@
 # An unapproved host can grow the broker's store without bound
 
-**Status:** open
+**Status:** fixed
 
 ## Observed
 
@@ -59,6 +59,17 @@ These are design calls:
 - Whether to rate-limit registration, and by what. A limit by source address treats every machine behind one proxy as
   one host.
 - Whether `broker forget` should be able to delete a label's row.
+
+Built under NIT-011:
+
+- Unapproved labels are capped at 500 and expire after 90 days idle. The bug's repro leaves the store at that cap
+- Registrations from unapproved keys are rate-limited by source and overall
+- What an unapproved node stores after it registers is limited in size, count, bytes, and rate
+- `nitipan broker delete` removes a forgotten label
+- The registration fields have a size limit, and a node's last contact is what expiry reads
+- Pending admissions are capped and expire
+- Every `KeySchemes` mark is still kept, one for each new key. The rate limit slows that growth and does not stop it, as
+  NIT-011 decided
 
 ## Workarounds
 

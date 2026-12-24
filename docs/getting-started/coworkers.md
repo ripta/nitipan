@@ -58,7 +58,7 @@ You are already the broker owner, through the machines you approved. To use the 
 identity to that user.
 
 1. Open `https://broker.example.com:8443/signin`, choose any action, and sign in. The page says
-   `Your sign-in was recorded. Ask the broker owner to admit you.`
+   `Your sign-in was recorded. Ask the broker owner to admit you.` It also shows your issuer, `sub`, and email.
 
 2. On the broker host, find your issuer and `sub`:
 
@@ -85,7 +85,7 @@ identity to that user.
 ## 4. Admit your coworker
 
 1. Bob opens `https://broker.example.com:8443/signin`, chooses "Bind a Label", and signs in. The page says his sign-in
-   was recorded and asks him to have you admit him.
+   was recorded and asks him to have you admit him. It also shows his issuer, `sub`, and email.
 
 2. On the broker host, list who waits:
 
@@ -100,7 +100,10 @@ identity to that user.
    ```
 
    Your own entry from step 3 may still show here, since `link` does not remove it. Leave it. `admit` refuses an
-   identity that already resolves to a user.
+   identity that already resolves to a user, and the entry expires 30 days after you first signed in.
+
+   If Bob is missing from the list, take the three values from his page. `admit` needs no entry. See
+   [admit](../operations/users-and-access.md#admit).
 
 3. Admit him:
 

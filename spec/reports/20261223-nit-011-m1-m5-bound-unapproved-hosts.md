@@ -12,7 +12,8 @@ The run is in progress. M1 has landed: unapproved labels are capped at 500 and e
 can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
 source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
 again. M3 has landed: claims and stored results have size limits, and a machine nobody approved is held to counts, a
-byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 remains.
+byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 has landed: pending admissions and unfinished sign-ins
+are capped and expire. The row review and the final review remain.
 
 These guesses need the user's review first:
 
@@ -42,7 +43,7 @@ Base commit for the run and for the row: the snip commit that follows "spec: sch
 | NIT-011 M2 | DONE |
 | NIT-011 M3 | DONE |
 | NIT-011 M4 | DONE |
-| NIT-011 M5 | IN PROGRESS |
+| NIT-011 M5 | DONE |
 
 No row is held or blocked. The run is serial, with no row branch and no worktree. The specs live in the code repo, so
 every code commit is also a specs commit. The run has no pins.
@@ -300,7 +301,7 @@ Checks: `make fmt` and `make ci` exit 0 after the review fixes, with 0 lint issu
 `proposals.py freeze` print `[]`. The scope was the full suite, and nothing widened. The env-gated measurement test
 was not run again after the fix round, which changed no claim-size limit.
 
-Package times under the race detector, from one `make ci` on 2026-12-24: `internal/broker` 51 s, `internal/node` 39 s,
+Package times under the race detector, from one `make ci` on 2026-12-23: `internal/broker` 51 s, `internal/node` 39 s,
 `internal/cli` 222 s. The CLI package grew by about 20 s in this milestone, against the 300 s target.
 
 Bugs found:
@@ -393,7 +394,7 @@ which the full suite already covers.
 The `cg` runner stopped working during the fix round, because its executable changed on disk. The implementer ran the
 checks through the shell, outside the sandbox, which blocks the Go build cache and local ports.
 
-Package times under the race detector, from one `make ci` on 2026-12-24: `internal/broker` 53 s, `internal/node` 40 s,
+Package times under the race detector, from one `make ci` on 2026-12-23: `internal/broker` 53 s, `internal/node` 40 s,
 `internal/cli` 227 s. No CLI test function was added. The CLI package is now 73 s under its 300 s target.
 
 Bugs found:
@@ -453,6 +454,84 @@ A plan for M5 was drafted while M4 was in review. It found these, which M5 recor
   on everything else.
 - The unfinished sign-in map's expiry runs on a real ticker. The plan moves it to the injected clock.
 
+## M5: Bound the sign-in page
+
+Commit: "broker: bound the sign-in page". It carries the code, the docs, the edits to two proposals, two closed bug
+files, and this report. The open bug file is in "spec: file the control character bug in broker-host output".
+
+What landed:
+
+- Pending admissions are capped at 1,000 and expire 30 days after the first sign-in. At the cap, the earliest first
+  sign-in goes. The sweep writes only when something is due.
+- A repeat sign-in by a pending person writes nothing.
+- An issuer, sub, or email over 256 bytes is not recorded. The page still shows the values, and `admit` works from
+  them.
+- The page for a person who is not admitted shows their issuer, sub, and email, as escaped text.
+- Unfinished sign-ins are capped at 10,000. A sign-in that has not finished is evicted first, oldest first. One that
+  has shown its form goes only when no unfinished one is left.
+- Sign-ins expire on the broker's injected clock. The ticker goroutine is gone. A callback refuses a sign-in past its
+  expiry.
+- A form token is found through an index, where it was a scan of the whole map on a submit that needs no login.
+- Both bug files this milestone closes are `fixed`.
+
+Checks: `make fmt` and `make ci` exit 0 after the review fixes, with 0 lint issues. `proposals.py freeze` prints `[]`.
+`proposals.py check` prints two findings, both expected until the row finishes: the proposal should be `implemented`,
+and the row should move to `history.md`. The scope was the full suite. The `cg` runner was still broken, so the
+implementer ran the checks through the shell, outside the sandbox.
+
+Package times under the race detector, from the last `make ci` on 2026-12-23: `internal/broker` 51 s, `internal/node`
+38 s, `internal/cli` 213 s. One earlier run in this milestone measured `internal/cli` at 264 s and `internal/broker` at
+76 s, with no CLI test changed. The cause was not found. The end-to-end flood test takes 2.65 s, down from 5.7 s.
+
+Bugs found:
+
+- Fixed, in the milestone commit: two callbacks with one state could both exchange the code. The test failed first.
+- Fixed, in the milestone commit: a callback never checked the sign-in's age, and the expiry ran on a real ticker
+  that never stopped.
+- Fixed, in the milestone commit: the token scan above. No test can fail on the old cost. The tests pin the index.
+- Filed: `spec/bugs/20261223-broker-commands-print-control-characters.md`. Traced, not run. The fix is a design call.
+
+Unowned failures: none.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| A flood of starts could evict a sign-in that had already shown its form | CONFIRMED | Fixed as a best guess. Unfinished sign-ins are evicted first. Left for the user's ruling |
+| The docs gave the wrong flood rate for the form step | CONFIRMED | Fixed |
+| NIT-006 needed a marker for pending admissions that expire or go unrecorded | proposal | Fixed |
+| The amended decision contradicted its own `addition` tag | proposal | Fixed |
+| The new bug file was dated a day ahead and not indexed | proposal | Fixed by the coordinator |
+| Troubleshooting missed the reload of the pending page | CONFIRMED by trace | Fixed |
+| Dense comment blocks | comment | Fixed |
+| The flood test cost 5.7 s with no stated value | test value | Fixed. Smaller, with its value recorded |
+| Two missing tests, and a helper that skipped lists | note | Fixed |
+
+The ADR check found no conflict. It weighed "what a caller without approval can make the broker keep is bounded" as
+an ADR and did not raise it. The rule stays inside the broker, and the plain-HTTP marks still grow.
+
+Mutation evidence with a limit: two mutants of the eviction lists made the cap loop spin, and were caught only by a
+hanging test. The row review is asked whether a broken list can hang the broker.
+
+`TestTheRegistrationFloodFromTheBugLeavesTheStoreAtItsBound` never failed, since M1 to M4 built the fix. It pins the
+bound. It does not reproduce the bug.
+
+Best guesses made in M5:
+
+- **A sign-in that has shown its form is evicted only when no unfinished one is left.** Rests on the user's decision
+  that the cap is a memory bound, whose text is unchanged. If wrong, eviction goes back to age alone.
+- "Oldest" at the pending-admission cap is the earliest first sign-in, and the 30 days count from it. A person who
+  signs in again on day 29 still expires on day 30.
+- A sign-in over an expired record that the sweep has not removed yet replaces it.
+- A recorded person is checked before the size limit, so an existing record still counts as listed.
+- The admission sweep runs before the start grace returns, since it depends on wall time only.
+- The store still grows by one plain-HTTP mark per key, by the user's decision. The flood test lets only that grow.
+
+Left open: each new person writes the store once. More identities than the cap, signing in in turn, write on every
+sign-in. That needs over 1,000 accounts at the configured provider. No decision limits the sign-in callback.
+
+ADR candidates: none.
+
 ## Status
 
-Changed: M1 to M4 are built, reviewed, and committed. Open: M5, the row review, and the final review.
+Changed: M1 to M5 are built, reviewed, and committed. Open: the row review and the final review.

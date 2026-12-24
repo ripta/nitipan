@@ -185,7 +185,16 @@ nitipan broker admissions
 Lists the people who signed in on the broker's sign-in page and are not admitted. Each line shows the email, the issuer,
 the `sub`, and when they first signed in. With nobody waiting, it prints `no one is waiting for admission`.
 
-Use it to read the exact issuer and `sub` to pass to `admit`.
+Use it to read the exact issuer and `sub` to pass to `admit`. A person who is not admitted also sees their issuer,
+`sub`, and email on the sign-in page, so they can give you the values themselves.
+
+The list is bounded:
+
+- It holds 1,000 people. A new one past that replaces the one whose first sign-in is oldest.
+- A person leaves it 30 days after their first sign-in. Signing in again does not extend that. A later sign-in lists them
+  anew.
+- Signing in again changes nothing on the list, so it keeps the email they first signed in with.
+- A sign-in with an issuer, `sub`, or email over 256 bytes is not listed. The page says so.
 
 ### admit
 
@@ -202,6 +211,9 @@ admitted dev@example.com as user <user-id>, with user label <user-label>
 
 The user label is four words derived from the user ID. It is how other users name this user. The broker refuses an
 issuer plus `sub` that already resolves to a user.
+
+It needs no listed sign-in, so you can admit a person the list dropped or never held. The identity provider chooses these
+values. Put each one in single quotes, and write a `'` inside one as `'\''`.
 
 ### link
 
@@ -302,7 +314,8 @@ mail. Once cross-user features are on, an unbound label is refused for leases an
 
 1. Configure the `oidc` block in the broker config and restart the broker. See [Running the broker](broker.md).
 2. The coworker opens `https://broker.example.com:8443/signin`, chooses "Bind a Label", and signs in. The broker records
-   a pending admission and shows "Your sign-in was recorded. Ask the broker owner to admit you."
+   a pending admission and shows "Your sign-in was recorded. Ask the broker owner to admit you." The page also shows
+   their issuer, `sub`, and email.
 3. On the broker host, find the coworker and admit them:
 
    ```sh

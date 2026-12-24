@@ -484,6 +484,22 @@ nitipan: the broker call for claim failed: calling /v1/claim: broker refused (un
 
 Wait and run the command again, or approve the machine.
 
+## The sign-in page refuses a sign-in
+
+`Sign-in failed: invalid or expired state` and `Invalid token` mean the broker no longer holds your sign-in. Open
+`/signin` and start again. The broker drops a sign-in in these cases:
+
+- More than 15 minutes passed since you started it.
+- The broker restarted.
+- More than 10,000 sign-ins started after yours before the provider answered, as in a flood. A form already shown goes
+  only when shown forms fill that number by themselves. See [sign-in limits](broker.md#sign-in-limits).
+- You already submitted the form. Each form works once.
+- You are not admitted, and you reloaded the pending admission page. The broker drops your sign-in when it shows that
+  page.
+
+`Sign-in failed: state already used` means the callback ran twice for a sign-in that leads to a form, such as after a
+reload of the form. Start again.
+
 ## A lease was broken
 
 ```

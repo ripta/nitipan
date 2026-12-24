@@ -38,6 +38,7 @@ type Issuer struct {
 	email   string
 	nonces  map[string]string
 	forged  string
+	onToken func()
 }
 
 // New starts an issuer that signs in subject with email until SetUser changes them.
@@ -85,6 +86,15 @@ func (iss *Issuer) ForgeNonce(nonce string) {
 	defer iss.mu.Unlock()
 
 	iss.forged = nonce
+}
+
+// OnTokenRequest runs fn as each token request arrives, before the issuer answers it. An fn that blocks
+// holds a sign-in in the middle of its code exchange.
+func (iss *Issuer) OnTokenRequest(fn func()) {
+	iss.mu.Lock()
+	defer iss.mu.Unlock()
+
+	iss.onToken = fn
 }
 
 // Client is an HTTP client that trusts the issuer's certificate and follows no redirect, so a test can
@@ -149,6 +159,14 @@ func (iss *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (iss *Issuer) token(w http.ResponseWriter, r *http.Request) {
+	iss.mu.Lock()
+	onToken := iss.onToken
+	iss.mu.Unlock()
+
+	if onToken != nil {
+		onToken()
+	}
+
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 

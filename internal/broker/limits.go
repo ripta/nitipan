@@ -65,9 +65,18 @@ type Limits struct {
 	WriteSourcePerSecond int
 	WritesPerMinute      int
 
-	PendingAdmissions      int
+	// PendingAdmissions caps the people recorded as waiting for admission.
+	PendingAdmissions int
+
+	// PendingAdmissionExpiry is how long after their first sign-in such a record stays.
 	PendingAdmissionExpiry time.Duration
-	UnfinishedSignIns      int
+
+	// AdmissionField bounds the issuer, sub, and email of such a record, in bytes each.
+	AdmissionField int
+
+	// UnfinishedSignIns caps the sign-ins the broker holds in memory, a finished one whose form is not yet
+	// submitted included.
+	UnfinishedSignIns int
 }
 
 // DefaultLimits are the values a broker runs with.
@@ -104,6 +113,7 @@ var DefaultLimits = Limits{
 
 	PendingAdmissions:      1000,
 	PendingAdmissionExpiry: 30 * 24 * time.Hour,
+	AdmissionField:         256,
 	UnfinishedSignIns:      10000,
 }
 
@@ -139,6 +149,7 @@ func (l Limits) withDefaults() Limits {
 	orDefault(&l.WritesPerMinute, d.WritesPerMinute)
 	orDefault(&l.PendingAdmissions, d.PendingAdmissions)
 	orDefault(&l.PendingAdmissionExpiry, d.PendingAdmissionExpiry)
+	orDefault(&l.AdmissionField, d.AdmissionField)
 	orDefault(&l.UnfinishedSignIns, d.UnfinishedSignIns)
 
 	return l

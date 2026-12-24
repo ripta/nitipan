@@ -1,6 +1,6 @@
 # A repeat sign-in by a pending person rewrites the whole store
 
-**Status:** open
+**Status:** fixed
 
 ## Observed
 
@@ -26,3 +26,12 @@ Expected: the second sign-in writes nothing. Actual: it rewrites the store.
 
 Return before the commit when the pending record already exists. NIT-011's "The sign-in page is bounded too" includes
 this fix, in its M5.
+
+Built under NIT-011:
+
+- A sign-in by a person already recorded writes nothing. Their record keeps its first sign-in and the email they had then
+- A record past its expiry does not count as already there. The sign-in replaces it
+- The records are capped at 1,000, each expires 30 days after its first sign-in, and one with an issuer, sub, or email
+  over 256 bytes is not recorded
+- Each new person still writes the store once. More people than the cap, signing in in turn, write every time. Nothing
+  limits the sign-in callback

@@ -2,7 +2,7 @@
 
 **Status:** implemented
 **Created:** 2026-10-18
-**Updated:** 2026-11-10
+**Updated:** 2026-12-23
 
 ## Dependencies
 
@@ -309,6 +309,7 @@ to grant or revoke a delegation, since no session signs in.
   admitted is recorded as a pending admission with its email, which the owner lists and admits. Signing in alone
   binds nothing. With corporate SSO, any employee can sign in, and admission keeps them out. "Revoke user" also
   removes the admission, so signing in again restores nothing
+  Superseded in part by NIT-011; see Decision Log.
 - The owner can link an issuer plus `sub` to an existing user ID on the broker host. Linking the owner's own OIDC
   identity lets a label the owner binds through the page, such as from a work laptop, join the owner's scope rather
   than splitting the owner into two users. Linking a coworker's new issuer plus `sub` carries them across a change of
@@ -1182,6 +1183,10 @@ message the node stored. Both were proved with the node's first stream still ope
   nothing until it is bound again". NIT-011 lets the broker owner delete a forgotten label. The delete drops its last
   bound user and every delegation to it. It also bounces the label's mail, so no later user receives it. A delegation
   is now granted only to a label the broker knows, so none can wait for a deleted label.
+- 2026-12-23: "Identity mechanism" is superseded in part by NIT-011. It said a sign-in by a user who is not admitted "is
+  recorded as a pending admission with its email, which the owner lists and admits". NIT-011 caps those records, and
+  each expires 30 days after the first sign-in. A sign-in whose issuer, sub, or email is over 256 bytes is not
+  recorded. The page shows all three, so the owner can still admit the person.
 
 ## References
 

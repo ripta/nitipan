@@ -185,6 +185,11 @@ func (b *Broker) Wake() {
 
 // Sweep lapses the leases whose term ran out and prunes what has aged out.
 func (b *Broker) Sweep() {
+	// The sign-ins have a lock of their own, which is never taken together with the broker's.
+	if b.signInMgr != nil {
+		b.signInMgr.prune()
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -197,6 +202,9 @@ func (b *Broker) sweepLocked() {
 
 	b.noticeSleepLocked(now)
 	b.sweepMailLocked()
+
+	// A pending admission grants nothing and waits on no node, so no grace holds it.
+	b.sweepAdmissionsLocked(b.cfg.Now())
 	b.saveContactsLocked(now)
 
 	if now < b.graceUntil {
