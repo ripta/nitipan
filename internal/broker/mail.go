@@ -221,6 +221,11 @@ func (b *Broker) checkSenderLocked(key NodeKey, rec NodeRecord, req wire.MailSen
 		return http.StatusRequestEntityTooLarge, wire.CodeTooLarge, fmt.Sprintf("the body is %d bytes, and the limit is %d", len(req.Body), wire.MaxMailBody)
 	}
 
+	if limit := b.cfg.Limits.HolderField; len(req.FromAgent) > limit {
+		return http.StatusRequestEntityTooLarge, wire.CodeTooLarge,
+			fmt.Sprintf("the sending agent is %d bytes, and the limit is %d", len(req.FromAgent), limit)
+	}
+
 	ns := b.node(key)
 
 	if _, known := b.store.Data().Sessions[rec.Label][req.FromSession]; !known || !ns.liveSessions[req.FromSession] {
@@ -640,6 +645,14 @@ func (b *Broker) handleMailAck(w http.ResponseWriter, r *http.Request, key NodeK
 		return
 	}
 
+	if b.refuseWriteLocked(w, r, key) {
+		return
+	}
+
+	// The reason is cut and not refused. A node acks on its stream's handler, so a refusal would end the
+	// session, and the mail would come back to be refused again.
+	req.Reason = cutText(req.Reason, b.cfg.Limits.MailReason)
+
 	var changed []MailRecord
 
 	err := b.commit(func(d *Data) error {
@@ -738,6 +751,14 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 		return
 	}
 
+	for _, e := range req.Expired {
+		if len(e.Body) > wire.MaxMailBody {
+			refuseSize(w, "the body of expired message %.64q is %d bytes, and the limit is %d", e.ID, len(e.Body), wire.MaxMailBody)
+
+			return
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -749,6 +770,8 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 	now := b.cfg.Now()
 
 	var changed []MailRecord
+
+	var wait time.Duration
 
 	senders := map[string]bool{}
 
@@ -800,8 +823,19 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 			return errUnchanged
 		}
 
+		// Only a report that writes counts against the rate, and only here is that known.
+		if wait = b.writeWaitLocked(r, key); wait > 0 {
+			return errOverRate
+		}
+
 		return nil
 	})
+	if errors.Is(err, errOverRate) {
+		b.answerOverRate(w, key, wait)
+
+		return
+	}
+
 	if err != nil && !errors.Is(err, errUnchanged) {
 		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, err.Error())
 

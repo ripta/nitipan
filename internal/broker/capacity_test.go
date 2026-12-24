@@ -106,15 +106,18 @@ type oversizeTest struct {
 	Machine  int
 	Host     int
 	User     int
+	Version  int
 	Accepted bool
 }
 
 var oversizeTests = []oversizeTest{
-	{Name: "every field at the limit", Machine: 256, Host: 256, User: 256, Accepted: true},
+	{Name: "every field at the limit", Machine: 256, Host: 256, User: 256, Version: 256, Accepted: true},
 	{Name: "machine ID over", Machine: 257, Host: 8, User: 8},
 	{Name: "host name over", Machine: 8, Host: 257, User: 8},
 	{Name: "user name over", Machine: 8, Host: 8, User: 257},
 	{Name: "a host name of megabytes", Machine: 8, Host: 7 << 20, User: 8},
+	{Name: "node version over", Machine: 8, Host: 8, User: 8, Version: 257},
+	{Name: "a node version of megabytes", Machine: 8, Host: 8, User: 8, Version: 7 << 20},
 }
 
 // TestARegistrationFieldOverItsLimitWritesNothing catches a size limit that is checked after the store
@@ -129,6 +132,7 @@ func TestARegistrationFieldOverItsLimitWritesNothing(t *testing.T) {
 			resp := h.do(http.MethodPost, wire.PathRegister, n, wire.Register{
 				Version: wire.Current, MachineID: n.Machine, UID: n.UID,
 				Host: strings.Repeat("h", test.Host), User: strings.Repeat("u", test.User),
+				NodeVersion: strings.Repeat("v", test.Version),
 			})
 
 			if test.Accepted {

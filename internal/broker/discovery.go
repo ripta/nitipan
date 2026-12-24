@@ -62,7 +62,10 @@ func (b *Broker) mirrorsLocked() []mirror {
 }
 
 func decodeMirror(ml wire.MirroredLease) (rec *record.Record, why string) {
-	if ml.Unknown != nil {
+	switch {
+	case ml.Unknown != nil && ml.Unknown.Reason == oversizeMirror:
+		return nil, oversizeMirror
+	case ml.Unknown != nil:
 		return nil, "the node could not use the record: " + ml.Unknown.Reason
 	}
 

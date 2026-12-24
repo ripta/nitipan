@@ -1,6 +1,10 @@
 package broker
 
-import "time"
+import (
+	"time"
+
+	"github.com/space-armada/nitipan/internal/wire"
+)
 
 // Limits bound what a host nobody approved can make the broker keep and do. Each is a constant that
 // serves as the default of a field here, as DefaultTerm does for the term. No limit is in the broker's
@@ -14,7 +18,7 @@ type Limits struct {
 	// ContactSaveInterval is the least time between two writes made only to save last-contact times.
 	ContactSaveInterval time.Duration
 
-	// RegistrationField bounds the machine ID, host, and user of a registration, in bytes.
+	// RegistrationField bounds the machine ID, host, user, and node version of a registration, in bytes.
 	// PairingHash bounds the hash a pairing call sends.
 	RegistrationField int
 	PairingHash       int
@@ -27,21 +31,33 @@ type Limits struct {
 	RegistrationsPerMinute  int
 	SourceTable             int
 
-	// The fields below are declared with their values and not enforced yet.
-
+	// The size limits bound the text the broker stores from any node, approved ones included. Each counts
+	// the bytes of the decoded text, except Claim and StoredResult, which count marshaled JSON.
+	//
+	// ClaimDescription, ClaimName, and ClaimNames bound a claim's description, each path in it, and how
+	// many entries it names. EntryRoots and RootLength bound the root commits of one entry. Claim bounds
+	// the whole claim. HolderField bounds each text field that names a holder, a user, or a sending agent.
+	// LeaseID bounds an anchor and a mirrored lease's ID. MirroredField bounds each other text field of a
+	// mirrored lease. MailReason bounds the reason of a mail ack, which is cut and not refused.
 	ClaimDescription int
 	ClaimName        int
 	ClaimNames       int
+	EntryRoots       int
+	RootLength       int
 	Claim            int
+	HolderField      int
+	LeaseID          int
+	MirroredField    int
+	MailReason       int
 
-	// UnapprovedLeases and UnapprovedResults cap the leases and stored results of one unapproved label,
-	// and UnapprovedBytes the bytes across both.
+	// StoredResult bounds the result the broker keeps for a retry. The first answer is never cut.
+	StoredResult int
+
+	// UnapprovedLeases and UnapprovedResults cap the leases and stored results of one label with no
+	// pinned key, and UnapprovedBytes the bytes across both.
 	UnapprovedLeases  int
 	UnapprovedResults int
 	UnapprovedBytes   int
-
-	MirroredField int
-	StoredResult  int
 
 	// Every other writing call is allowed WriteSourceBurst at once from one source, then
 	// WriteSourcePerSecond.
@@ -66,14 +82,18 @@ var DefaultLimits = Limits{
 	ClaimDescription: 4 << 10,
 	ClaimName:        4 << 10,
 	ClaimNames:       1024,
-	Claim:            256 << 10,
+	EntryRoots:       256,
+	RootLength:       64,
+	Claim:            32 << 10,
+	HolderField:      wire.MaxHolderField,
+	LeaseID:          64,
+	MirroredField:    4 << 10,
+	MailReason:       256,
+	StoredResult:     64 << 10,
 
 	UnapprovedLeases:  64,
-	UnapprovedResults: 64,
+	UnapprovedResults: 1024,
 	UnapprovedBytes:   256 << 10,
-
-	MirroredField: 4 << 10,
-	StoredResult:  64 << 10,
 
 	RegistrationSourceBurst: 50,
 	RegistrationSourceEvery: 3 * time.Second,
@@ -100,7 +120,12 @@ func (l Limits) withDefaults() Limits {
 	orDefault(&l.ClaimDescription, d.ClaimDescription)
 	orDefault(&l.ClaimName, d.ClaimName)
 	orDefault(&l.ClaimNames, d.ClaimNames)
+	orDefault(&l.EntryRoots, d.EntryRoots)
+	orDefault(&l.RootLength, d.RootLength)
 	orDefault(&l.Claim, d.Claim)
+	orDefault(&l.HolderField, d.HolderField)
+	orDefault(&l.LeaseID, d.LeaseID)
+	orDefault(&l.MailReason, d.MailReason)
 	orDefault(&l.UnapprovedLeases, d.UnapprovedLeases)
 	orDefault(&l.UnapprovedResults, d.UnapprovedResults)
 	orDefault(&l.UnapprovedBytes, d.UnapprovedBytes)

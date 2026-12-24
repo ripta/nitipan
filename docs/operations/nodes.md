@@ -201,6 +201,19 @@ While a pairing code is unexpired, the node keeps registering, so that the broke
 one and drop its code. `nitipan node pair` records the expiry in `pairing-window`, by this machine's clock, as 10
 minutes after it sent the code. When it cannot write the file, it warns and still prints the code.
 
+## A renewal the broker did not make
+
+The broker may answer one lease of a renewal with `not_renewed`. It still holds the lease, so the lease is not lost. The
+node keeps it, asks again on its next pass, and tells the holder once:
+
+```
+your broker lease <id> was not renewed: the broker refused to renew it for now. It is not lost, but it may be unprotected. nitipan keeps trying
+```
+
+This happens to a node nobody approved, when a lapsed lease would be revived over the
+[write limit](broker.md#how-often-an-unapproved-node-may-write). `nitipan renew` then exits 12, and so does a push that
+needs a lease check.
+
 ## Upgrades
 
 ### The node restarts itself
@@ -224,6 +237,10 @@ answers a newer one with an explicit error, never by dropping a request.
   plist. Check that the plist's program is the `nitipan` that PATH finds.
 - A "broker too old" error means the node or the CLI asked the broker for a call it does not serve. The error says
   the broker does not serve the call. Upgrade the broker. See [Running the broker](broker.md).
+
+- The CLI and the node are the same `nitipan` binary. One that predates `not_renewed` reads it in `nitipan renew` and
+  in a push's lease check as a lease the broker has no record of. Its node ignores it and keeps the lease. Upgrade
+  `nitipan`.
 
 A request more than one day old by the machine's clock is refused by the node with "request expired". Run the command
 again.

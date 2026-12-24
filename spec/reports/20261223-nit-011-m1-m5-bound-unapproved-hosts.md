@@ -11,9 +11,15 @@ nitipan on branch `develop`.
 The run is in progress. M1 has landed: unapproved labels are capped at 500 and expire after 90 days idle, and the owner
 can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
 source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
-again. M3 to M5 remain.
+again. M3 has landed: claims and stored results have size limits, and a machine nobody approved is held to counts, a
+byte budget, and a write rate. M4 and M5 remain.
 
-Two guesses need the user's review first:
+These guesses need the user's review first:
+
+- A machine nobody approved gets about 183 small claim-and-release pairs in 7 days, about 26 a day. The 256 KiB byte
+  budget sets that. Approving the machine lifts it. See "M3" below.
+- A whole claim is limited to 32 KiB, for approved nodes too. A claim of about 320 submodules or 270 paths is refused.
+  See "M3" below.
 
 - A label that holds a delegation is never expired or evicted, because ADR-08 lets only a proof revoke a delegation.
   See "M1" below.
@@ -29,8 +35,8 @@ Base commit for the run and for the row: the snip commit that follows "spec: sch
 |-----------|------------|
 | NIT-011 M1 | DONE |
 | NIT-011 M2 | DONE |
-| NIT-011 M3 | IN PROGRESS |
-| NIT-011 M4 | QUEUED |
+| NIT-011 M3 | DONE |
+| NIT-011 M4 | IN PROGRESS |
 | NIT-011 M5 | QUEUED |
 
 No row is held or blocked. The run is serial, with no row branch and no worktree. The specs live in the code repo, so
@@ -244,6 +250,118 @@ A plan for M3 was drafted while M2 was in review. It proposes these, which M3 se
 - Holder fields are limited to 256 bytes, since they land on another node's lease as taken-by and ended-by text.
 - A stored result is trimmed in three steps: overlaps, then other leases reduced to their IDs, then the message.
 
+## M3: Bound what an unapproved node can store
+
+Commit: "broker: bound what an unapproved node can store". It carries the code, the docs, the proposal edits, two
+closed bug files, and this report.
+
+What landed:
+
+- Every claim has size limits, for approved nodes too: 32 KiB for the whole marshaled claim, 4 KiB for a path or a
+  description, 256 bytes for each holder field, 64 bytes for an anchor. A refusal is 413 `too_large` and names the
+  field.
+- A stored result is at most 64 KiB. The first reply is whole. The stored copy is trimmed: overlaps, then other leases
+  down to their IDs, then message and lease text, then fewer other leases.
+- A node whose key is not pinned is held to 64 leases, 1,024 stored results, 256 KiB of stored bytes, and a write
+  rate per source and overall. Admission does not lift these. A count or budget refusal is 429 `unavailable` and names
+  the limit.
+- A release of a held lease, a snapshot, and a heartbeat are never refused. A release that ends another node's lease
+  is limited. A release that finds nothing at a count stores nothing and answers `not_found`.
+- A renewal item with an unknown liveness, or a revival the rate refuses, gets the new code `not_renewed`. The node
+  keeps the lease and tells the holder once. Both CLI readers report it as not verified, never as lost.
+- An oversize mirrored lease is stored as an unknown lease. One whose ID is oversize is dropped.
+- Removing a label removes its stored results. The node acks an end fact whose sidecar is missing.
+- The CLI refuses a `--name` over 256 bytes before it takes anything. A release or break cuts holder text and never
+  refuses on it.
+
+The measurement, in bytes of marshaled JSON, claim then stored result:
+
+| Claim | Claim | Result |
+|-------|-------|--------|
+| nitipan, whole checkout | 542 | about 705 |
+| nitipan, all 21 top-level entries | 2,679 | 2,846 |
+| nitipan, 21 entries and a 4 KiB description | 6,766 | 6,928 |
+| A second, larger checkout, whole | 585 | 746 |
+| That checkout, all 40 entries | 6,452 | 6,616 |
+| That checkout, 40 entries and a 4 KiB description | 10,539 | 10,706 |
+| Fixture, 256 short paths | 30,907 | |
+| Fixture, 320 paths | 38,523 | |
+| Fixture, 128 submodules | 13,214 | |
+| Fixture, 256 roots | 11,507 | |
+| Fixture, one 4,095-byte path | 4,637 | |
+| Fixture, 8 roots, 20 submodules, 16 paths | 7,163 | |
+
+Checks: `make fmt` and `make ci` exit 0 after the review fixes, with 0 lint issues. `proposals.py check` and
+`proposals.py freeze` print `[]`. The scope was the full suite, and nothing widened. The env-gated measurement test
+was not run again after the fix round, which changed no claim-size limit.
+
+Package times under the race detector, from one `make ci` on 2026-12-24: `internal/broker` 51 s, `internal/node` 39 s,
+`internal/cli` 222 s. The CLI package grew by about 20 s in this milestone, against the 300 s target.
+
+Bugs found:
+
+- Fixed, in the milestone commit: a registration's node version had no length limit. Both test cases returned 200
+  before the fix. `spec/bugs/20261223-node-version-has-no-length-limit.md` is closed.
+- Fixed, in the milestone commit: a claim could reuse the ID of another node's lease once that lease's first result
+  had expired, and replace the live lease. The claim is now refused with 409 `bad_request`. The test is
+  `TestAClaimUnderAnotherNodesLeaseIDIsRefused`. The bug is older than this run.
+- Closed: `spec/bugs/20261220-node-text-stored-without-size-limit.md`.
+
+Unowned failures: none.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| An unapproved node got about 32 claim-and-release pairs in 7 days | CONFIRMED by a probe | Fixed as a best guess. The result count is 1,024, and the byte budget binds first. Left for the user's ruling |
+| Troubleshooting told users to release leases at any limit | CONFIRMED | Fixed |
+| Holder fields are 256 bytes, where the plan said 4 KiB | PLAUSIBLE, traced and confirmed | Kept 256. The CLI checks `--name`, and release and break cut the text |
+| A held lease with a long name could never be released | Traced and confirmed | Fixed, as above |
+| A comment line of about 170 columns | CONFIRMED | Fixed |
+| A guard with no test | note | Test added. It fails without the guard |
+| A release that finds nothing retried forever at the result count | note | Fixed. It stores nothing |
+| A claim under another node's lease ID | note, older bug | Fixed, as above |
+| Five small doc and comment points | note | Fixed |
+
+The ADR check found no conflict. It noted that no ADR covers wire compatibility. NIT-004 "Version skew" holds that
+rule.
+
+Best guesses made in M3:
+
+- **The byte budget gives about 183 small pairs in 7 days.** A one-path claim and its release store 1,425 bytes. The
+  smallest pair stores 941 bytes, for 278 pairs. A claim of all 21 top-level entries of nitipan gives an estimated 45
+  pairs. Rests on the limits table, which the proposal review wrote. If the user wants more, the byte budget rises,
+  and the store's bound at a full cap rises with it.
+- **The whole claim is 32 KiB, down from 256 KiB.** A stored result is 64 KiB and embeds the lease. The largest claim
+  measured on a real checkout was 10.5 KiB. If wrong, the claim, result, and budget rise together.
+- The 1,024-entry limit cannot be reached at 32 KiB. It stays.
+- Holder fields are 256 bytes, not the plan's 4 KiB. The text lands on another node's lease as taken-by and ended-by.
+- The `--name` check also covers machine-only `acquire`, `advertise`, and `request`.
+- A mail ack's reason is cut to 256 bytes, not refused. A refusal would end the node's session.
+- A snapshot takes a rate token only when it drops a lease. A node sends one on each local change.
+- Counts and bytes are judged on the state the change would leave. There is no running tally.
+- The new renewal code is `not_renewed`. One code serves the unknown liveness and the refused revival.
+
+Three places where the user's decision "What an unapproved node can store" cannot be followed to the letter. Its text
+is unchanged, and each has a Decision Log entry:
+
+1. A result has unbounded parts other than overlaps. It is trimmed in the order above.
+2. An oversize mirrored lease ID cannot be kept as an unknown lease. That entry is dropped.
+3. A release can end another node's lease. That path is limited, though it ends a lease.
+
+ADR candidates: none.
+
+## Lookahead for M4
+
+A plan for M4 was drafted while M3 was in review. It found these, which M4 records as it builds:
+
+- The user's decision lets a delete clear a minimal row or a tombstone. ADR-05's carve-out keeps an identity reserved
+  once it held authority. M4 builds the decision as written and records an ADR deviation line.
+- A minimal row cannot hold only the machine ID and uid. The record always writes its other fields, as zero values.
+- A label-less approval tied to the machine survives a delete, and would pin the machine on its next registration.
+  Delete discards it and prints it.
+- Refusing a delegation to a label with no full row also refuses a label the broker never saw, which NIT-006 allows.
+
 ## Status
 
-Changed: M1 and M2 are built, reviewed, and committed. Open: M3 to M5, the row review, and the final review.
+Changed: M1 to M3 are built, reviewed, and committed. Open: M4, M5, the row review, and the final review.

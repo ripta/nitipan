@@ -374,7 +374,7 @@ nitipan: could not verify: the broker could not say whether .... This is not a l
 ```
 
 The push needed the broker's answer and could not get it. It exits 12. Causes include an unreachable broker, a node
-that is not running, and a remote whose fence refs could not be listed. The push is neither allowed nor a lost lease.
+that is not running, a lease the broker did not renew, and a remote whose fence refs could not be listed. The push is neither allowed nor a lost lease.
 Fix the broker or the node, then push again.
 
 ### Contention
@@ -453,6 +453,35 @@ git config --unset nitipan.origin.atomic
 
 When `fence` is set beside a leftover `atomic = false`, `fence` wins. The line still prints, because an older hook still
 obeys the old key.
+
+## The broker refuses a call for a limit
+
+The broker refuses some calls for their size, and holds a machine nobody approved to counts and rates. See
+"Storage and write limits" in [Running the broker](broker.md#storage-and-write-limits).
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (too_large): the whole claim is 40960 bytes, and the limit is 32768. Claim fewer paths at once, or shorten the description
+```
+
+The claim is too large. It applies to approved machines too. A claim of one checkout with about 320 submodules is over
+it, and naming fewer paths does not help then. Claim a path inside one submodule instead.
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (unavailable): the broker holds at most 64 leases for a machine nobody approved, and this one holds that many. ...
+```
+
+A count or the byte budget is used up. Approving the machine, with the command the message names, lifts all three. What
+else helps depends on the limit the message names:
+
+- At the lease count, release leases you are done with.
+- At the count of request results, or at the byte budget, a release does not help, since it stores a result too. Wait for
+  results to expire, 7 days after their requests. Releasing still works.
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (unavailable): the broker limits how often a machine nobody approved may change what it stores, and this one is over the limit. It may try again in 1 s. ...
+```
+
+Wait and run the command again, or approve the machine.
 
 ## A lease was broken
 

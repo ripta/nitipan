@@ -63,7 +63,16 @@ const (
 	CodeTaken    = "taken"
 	CodeEnded    = "ended"
 	CodeNotFound = "not_found"
+
+	// CodeNotRenewed answers one item of a renewal that the broker did not renew, though it still holds
+	// the lease: a limit refused to revive it, or the item's liveness is not a known value. A node that
+	// predates the code ignores it, keeps the lease, and tries again.
+	CodeNotRenewed = "not_renewed"
 )
+
+// MaxHolderField is the most bytes the broker stores of one text field of a holder. A claim over it is
+// refused, so the CLI holds --name to it before it takes anything.
+const MaxHolderField = 256
 
 // Holder names the session that holds a broker lease. Key is the digest the node computes from the
 // holder's identity, which the broker compares to tell sessions of one node apart.

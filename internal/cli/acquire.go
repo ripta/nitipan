@@ -12,6 +12,7 @@ import (
 	"github.com/space-armada/nitipan/internal/lease"
 	"github.com/space-armada/nitipan/internal/listing"
 	"github.com/space-armada/nitipan/internal/liveness"
+	"github.com/space-armada/nitipan/internal/wire"
 )
 
 func (a *app) acquireCmd() *cobra.Command {
@@ -69,6 +70,10 @@ func (a *app) runAcquire(cmd *cobra.Command) error {
 
 	reach, err := wideReach(cmd)
 	if err != nil {
+		return err
+	}
+
+	if err := checkName(cmd); err != nil {
 		return err
 	}
 
@@ -152,6 +157,18 @@ func (a *app) runAcquire(cmd *cobra.Command) error {
 	}
 
 	return a.printAcquired(res)
+}
+
+// checkName refuses a --name longer than the broker stores. A name belongs to the holder, so every later
+// claim would carry it.
+func checkName(cmd *cobra.Command) error {
+	name := optString(cmd, "name")
+	if name == nil || len(*name) <= wire.MaxHolderField {
+		return nil
+	}
+
+	return fmt.Errorf("%w: --name is %d bytes, and the limit is %d. Pass a shorter one", exitcode.ErrUsage, len(*name),
+		wire.MaxHolderField)
 }
 
 // waitFlag reads --wait. It returns zero when the flag was left out. A value must be a positive Go

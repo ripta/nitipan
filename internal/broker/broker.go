@@ -535,25 +535,14 @@ func (b *Broker) checkKey(k NodeKey, presented string) bool {
 	return subtle.ConstantTimeCompare([]byte(rec.KeyHash), []byte(keyHash(presented))) == 1
 }
 
-// registrationField is one text field of a registration that the store keeps.
-type registrationField struct {
-	name, value string
-}
-
 // refuseOversize answers a registration that carries a field over its limit, and reports whether it did.
 func (b *Broker) refuseOversize(w http.ResponseWriter, req wire.Register) bool {
 	limit := b.cfg.Limits.RegistrationField
 
-	for _, f := range []registrationField{{"machine ID", req.MachineID}, {"host name", req.Host}, {"user name", req.User}} {
-		if len(f.value) > limit {
-			writeErr(w, http.StatusRequestEntityTooLarge, wire.CodeTooLarge,
-				fmt.Sprintf("the %s is %d bytes, and the limit is %d", f.name, len(f.value), limit))
-
-			return true
-		}
-	}
-
-	return false
+	return refuseOversizeText(w, []textField{
+		{"machine ID", req.MachineID, limit}, {"host name", req.Host, limit}, {"user name", req.User, limit},
+		{"node version", req.NodeVersion, limit},
+	})
 }
 
 func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -583,7 +572,7 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nk := NodeKey{MachineID: req.MachineID, UID: req.UID}
 	label := b.cfg.Derive(req.MachineID, req.UID)
 	hash := keyHash(key)
-	source := sourceKey(sourceAddress(r.RemoteAddr, r.Header.Values(headerForwardedFor), b.cfg.TrustedProxies))
+	source := b.sourceOf(r)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -912,6 +901,8 @@ func (b *Broker) handleSnapshot(w http.ResponseWriter, r *http.Request, key Node
 		return
 	}
 
+	req.Leases = b.boundMirrors(req.Leases)
+
 	b.mu.Lock()
 
 	if !b.stillRegisteredLocked(w, r, key) {
@@ -933,7 +924,14 @@ func (b *Broker) handleSnapshot(w http.ResponseWriter, r *http.Request, key Node
 
 	b.sweepLocked()
 
-	mine := b.afterSnapshot(key, req.Acked)
+	mine, dropped := b.afterSnapshot(key, req.Acked)
+
+	// A snapshot is never refused. One that drops a lease writes the store, so it draws on the rate that
+	// other calls share. One that changes nothing draws nothing, since a node sends one on each local change.
+	if dropped {
+		b.spendWriteLocked(r, key)
+	}
+
 	overlaps := b.overlapsForNode(key)
 	b.mu.Unlock()
 
@@ -1042,6 +1040,10 @@ func (b *Broker) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "this key is not waiting for approval under the node's label. "+
 			"Run the node so it registers the key, then pair again")
 
+		return
+	}
+
+	if b.refuseWriteLocked(w, r, key) {
 		return
 	}
 

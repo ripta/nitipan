@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -365,15 +366,62 @@ func (b *Broker) replay(w http.ResponseWriter, node NodeKey, id string) bool {
 	return false
 }
 
-// answer stores the result as the request's outcome in the same write as the change, then replies.
-func (b *Broker) answer(w http.ResponseWriter, node NodeKey, id string, res wire.Result, change func(*gstate)) {
+// answer stores the result as the request's outcome in the same write as the change, then replies. It
+// holds a limited node to its counts and byte budget. It reports whether the change was written, and a
+// caller does nothing that follows from the change when it was not.
+func (b *Broker) answer(w http.ResponseWriter, node NodeKey, id string, res wire.Result, change func(*gstate)) bool {
+	return b.record(w, node, id, res, change, b.countedAs(node))
+}
+
+// answerNothing answers a release that found nothing to end. Past a count or the budget its result is
+// not stored, and the call is not refused. A retry gets the same answer by running again, and a node
+// whose release was refused would keep the sidecar and ask on every pass.
+func (b *Broker) answerNothing(w http.ResponseWriter, node NodeKey, id string, res wire.Result) {
+	held := b.countedAs(node)
+	if held == refusedPastLimits {
+		held = unstoredPastLimits
+	}
+
+	b.record(w, node, id, res, nil, held)
+}
+
+// pastLimits says what a count or the budget does to a result that would pass it.
+type pastLimits int
+
+const (
+	storedPastLimits pastLimits = iota
+	refusedPastLimits
+	unstoredPastLimits
+)
+
+func (b *Broker) countedAs(node NodeKey) pastLimits {
+	if b.limitedLocked(node) {
+		return refusedPastLimits
+	}
+
+	return storedPastLimits
+}
+
+// answerHeld is answer for the release of a lease the node holds, which no count or budget refuses. A
+// refused one would leave the node renewing a lease its user gave up. The result counts all the same.
+func (b *Broker) answerHeld(w http.ResponseWriter, node NodeKey, id string, res wire.Result, change func(*gstate)) bool {
+	return b.record(w, node, id, res, change, storedPastLimits)
+}
+
+func (b *Broker) record(w http.ResponseWriter, node NodeKey, id string, res wire.Result, change func(*gstate), past pastLimits) bool {
 	res.Version = wire.Current
 
 	raw, err := json.Marshal(res)
+
+	var kept json.RawMessage
+	if err == nil {
+		kept, err = b.storedResult(res)
+	}
+
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, wire.CodeUnavailable, err.Error())
 
-		return
+		return false
 	}
 
 	err = b.mutate(func(s *gstate) error {
@@ -381,19 +429,39 @@ func (b *Broker) answer(w http.ResponseWriter, node NodeKey, id string, res wire
 			change(s)
 		}
 
-		s.outcomes[id] = &outcome{At: b.cfg.Now(), Result: raw, Node: node.String()}
+		s.outcomes[id] = &outcome{At: b.cfg.Now(), Result: kept, Node: node.String()}
+
+		if past != storedPastLimits {
+			return b.checkStoreLocked(node, s)
+		}
 
 		return nil
 	})
-	if err != nil {
+
+	var over overStoreLimit
+
+	switch {
+	case errors.As(err, &over) && past == unstoredPastLimits:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+
+		return false
+	case errors.As(err, &over):
+		writeErr(w, http.StatusTooManyRequests, wire.CodeUnavailable, over.Error())
+
+		return false
+	case err != nil:
 		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, err.Error())
 
-		return
+		return false
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+
+	return true
 }
 
 // FenceMargin is how far past the broker's clock a reported fence token may sit and still raise the
@@ -543,6 +611,14 @@ func (b *Broker) handleClaim(w http.ResponseWriter, r *http.Request, node NodeKe
 		return
 	}
 
+	// The result of the claim that made a lease expires while the lease can live on. A grant under its ID
+	// would then replace it.
+	if g := b.g.grants[req.ID]; g != nil && g.nodeKey() != node {
+		writeErr(w, http.StatusConflict, wire.CodeBadRequest, "the request ID belongs to another node's lease")
+
+		return
+	}
+
 	if req.Derivation > MaxDerivation {
 		writeErr(w, http.StatusBadRequest, wire.CodeVersion, fmt.Sprintf("broker too old: the claim's root-set derivation is %d, and this "+
 			"broker knows up to %d. Upgrade the broker", req.Derivation, MaxDerivation))
@@ -556,11 +632,20 @@ func (b *Broker) handleClaim(w http.ResponseWriter, r *http.Request, node NodeKe
 		return
 	}
 
+	if b.refuseOversizeClaim(w, req) {
+		return
+	}
+
 	rec := b.store.Data().Nodes[node.String()]
 	actingFor, err := b.resolveActingFor(rec.Label, req.ActingFor, req.ActingForExplicit)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, wire.CodeForbidden, err.Error())
 
+		return
+	}
+
+	// Every answer from here on stores a result, so the call counts against the node's rate.
+	if b.refuseWriteLocked(w, r, node) {
 		return
 	}
 
@@ -793,12 +878,14 @@ func (b *Broker) handleRenew(w http.ResponseWriter, r *http.Request, node NodeKe
 		switch {
 		case g == nil || g.nodeKey() != node:
 			res.Code = wire.CodeNotFound
+		case g.State == wire.StateLapsed && !ns.hasAnchor(g.Anchor):
+			res.Code = wire.CodeEnded
+		case shownGrant(g) && it.Liveness != wire.LiveAlive && it.Liveness != wire.LiveUnknown:
+			res.Code = wire.CodeNotRenewed
 		case g.State == wire.StateLive:
 			g.Liveness = it.Liveness
 			b.dl[g.ID] = now + b.cfg.Term
 			res.Code, res.Lease = wire.CodeRenewed, ptr(b.viewOf(g))
-		case g.State == wire.StateLapsed && !ns.hasAnchor(g.Anchor):
-			res.Code = wire.CodeEnded
 		case g.State == wire.StateLapsed:
 			revive = append(revive, g.ID)
 			res.Code = wire.CodeRevived
@@ -810,6 +897,18 @@ func (b *Broker) handleRenew(w http.ResponseWriter, r *http.Request, node NodeKe
 		}
 
 		out.Results = append(out.Results, res)
+	}
+
+	// A revival is the one write a renewal makes, so it is all the rate can refuse. The live leases of the
+	// same call are renewed either way.
+	if len(revive) > 0 && b.writeWaitLocked(r, node) > 0 {
+		for i := range out.Results {
+			if out.Results[i].Code == wire.CodeRevived {
+				out.Results[i] = wire.RenewResult{ID: out.Results[i].ID, Code: wire.CodeNotRenewed}
+			}
+		}
+
+		revive = nil
 	}
 
 	if len(revive) > 0 {
@@ -893,6 +992,8 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 		return
 	}
 
+	req.Holder = b.cutHolder(req.Holder)
+
 	var hit, ended []*grant
 
 	for _, g := range b.g.grants {
@@ -921,6 +1022,12 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 		}
 	}
 
+	// Only a release of a lease the node holds is never refused. One that ends another node's lease, or
+	// ends nothing, is limited like any other write.
+	if len(hit) == 0 && b.refuseWriteLocked(w, r, node) {
+		return
+	}
+
 	if len(ended) > 0 {
 		b.endForOwnerLocked(w, node, req.RequestID, ended[0], wire.CodeReleased, holderText(req.Holder))
 
@@ -928,7 +1035,7 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 	}
 
 	if len(hit) == 0 {
-		b.answer(w, node, req.RequestID, wire.Result{Code: wire.CodeNotFound, Message: "the broker has no such lease of yours"}, nil)
+		b.answerNothing(w, node, req.RequestID, wire.Result{Code: wire.CodeNotFound, Message: "the broker has no such lease of yours"})
 
 		return
 	}
@@ -940,11 +1047,16 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 		res.Others = append(res.Others, b.viewOf(g))
 	}
 
-	b.answer(w, node, req.RequestID, res, func(s *gstate) {
+	b.spendWriteLocked(r, node)
+
+	released := b.answerHeld(w, node, req.RequestID, res, func(s *gstate) {
 		for _, g := range hit {
 			delete(s.grants, g.ID)
 		}
 	})
+	if !released {
+		return
+	}
 
 	for _, g := range hit {
 		delete(b.dl, g.ID)
@@ -974,6 +1086,12 @@ func (b *Broker) handleBreak(w http.ResponseWriter, r *http.Request, node NodeKe
 	}
 
 	if b.replay(w, node, req.RequestID) {
+		return
+	}
+
+	req.By = b.cutHolder(req.By)
+
+	if b.refuseWriteLocked(w, r, node) {
 		return
 	}
 
@@ -1032,11 +1150,11 @@ func (b *Broker) handleBreak(w http.ResponseWriter, r *http.Request, node NodeKe
 
 	prev := b.viewOf(g)
 
-	b.answer(w, node, req.RequestID, wire.Result{Code: wire.CodeBroken, Lease: &prev}, func(s *gstate) {
+	if b.answer(w, node, req.RequestID, wire.Result{Code: wire.CodeBroken, Lease: &prev}, func(s *gstate) {
 		delete(s.grants, g.ID)
-	})
-
-	delete(b.dl, g.ID)
+	}) {
+		delete(b.dl, g.ID)
+	}
 }
 
 // endForOwnerLocked ends a live or lapsed lease for a node allowed to end it, and answers with code.
@@ -1045,12 +1163,15 @@ func (b *Broker) handleBreak(w http.ResponseWriter, r *http.Request, node NodeKe
 func (b *Broker) endForOwnerLocked(w http.ResponseWriter, node NodeKey, requestID string, g *grant, code, by string) {
 	prev := b.viewOf(g)
 
-	b.answer(w, node, requestID, wire.Result{Code: code, Lease: &prev}, func(s *gstate) {
+	ended := b.answer(w, node, requestID, wire.Result{Code: code, Lease: &prev}, func(s *gstate) {
 		e := s.grants[g.ID]
 		e.State = wire.StateEnded
 		e.Revision++
 		e.EndedBy = by
 	})
+	if !ended {
+		return
+	}
 
 	delete(b.dl, g.ID)
 
@@ -1093,6 +1214,10 @@ func (b *Broker) handleFence(w http.ResponseWriter, r *http.Request, node NodeKe
 	case req.Token > bound:
 		verdict = wire.FenceUnusable
 	default:
+		if b.refuseWriteLocked(w, r, node) {
+			return
+		}
+
 		err := b.mutate(func(s *gstate) error {
 			s.counter = req.Token
 
@@ -1166,7 +1291,7 @@ func (b *Broker) Facts() []wire.Lease {
 
 // afterSnapshot applies what a node's snapshot says about its leases: acked end facts are dropped,
 // and a lapsed lease whose anchor the snapshot omits is removed. It returns the node's leases.
-func (b *Broker) afterSnapshot(node NodeKey, acked []string) []wire.Lease {
+func (b *Broker) afterSnapshot(node NodeKey, acked []string) (mine []wire.Lease, dropped bool) {
 	ns := b.node(node)
 
 	var drop []string
@@ -1194,7 +1319,7 @@ func (b *Broker) afterSnapshot(node NodeKey, acked []string) []wire.Lease {
 		})
 	}
 
-	return b.leasesLocked(func(g *grant) bool { return g.nodeKey() == node })
+	return b.leasesLocked(func(g *grant) bool { return g.nodeKey() == node }), len(drop) > 0
 }
 
 // RunSweeper sweeps on a timer until ctx ends.

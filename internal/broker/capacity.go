@@ -139,9 +139,9 @@ type removedLabels struct {
 }
 
 // removeLabelsInto removes every record of the labels inside a commit: the node, the row, the pin, the
-// pairing code, the binding, the sessions, the delegations to them, and their leases, lapsed ones and
-// end facts included. It moves the leases in s, which the caller encodes into d, and runs removedLocked
-// once the commit lands.
+// pairing code, the binding, the sessions, the delegations to them, their leases, lapsed ones and end
+// facts included, and the stored results of their nodes' requests. It moves the leases and results in s,
+// which the caller encodes into d, and runs removedLocked once the commit lands.
 //
 // Another machine may derive a removed label later, so nothing may stay that it would inherit.
 func removeLabelsInto(d *Data, s *gstate, labels []string) removedLabels {
@@ -191,6 +191,13 @@ func removeLabelsInto(d *Data, s *gstate, labels []string) removedLabels {
 			delete(s.grants, id)
 		}
 	}
+
+	requesters := map[string]bool{}
+	for _, nk := range out.nodes {
+		requesters[nk.String()] = true
+	}
+
+	maps.DeleteFunc(s.outcomes, func(_ string, o *outcome) bool { return requesters[o.Node] })
 
 	return out
 }

@@ -910,6 +910,9 @@ func (a *app) runRenew(ids []string) error {
 			errs = append(errs, fmt.Errorf("%w: lease %s was lost to %s", exitcode.ErrRefused, r.ID, r.TakenBy))
 		case wire.CodeEnded:
 			errs = append(errs, fmt.Errorf("%w: lease %s ended%s", exitcode.ErrRefused, r.ID, endedBy(r.EndedBy)))
+		case wire.CodeNotRenewed:
+			errs = append(errs, fmt.Errorf("%w: lease %s was not renewed. The broker still holds it, so it is not lost. Try again "+
+				"later", exitcode.ErrCouldNotVerify, r.ID))
 		default:
 			errs = append(errs, fmt.Errorf("%w: lease %s: the broker has no record of it", exitcode.ErrNoSuchLease, r.ID))
 		}

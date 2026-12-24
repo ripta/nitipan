@@ -384,7 +384,7 @@ func (a *app) leaseCheck(h adapter.Holder, an *analysis, cause string) error {
 			"which is not a lost lease: %w: %w. Push again once the broker answers", cause, exitcode.ErrCouldNotVerify, err)
 	}
 
-	var lost []string
+	var lost, unrenewed []string
 
 	for _, r := range out.Results {
 		switch r.Code {
@@ -394,6 +394,8 @@ func (a *app) leaseCheck(h adapter.Holder, an *analysis, cause string) error {
 			lost = append(lost, fmt.Sprintf("lease %s was lost to %s", r.ID, r.TakenBy))
 		case wire.CodeEnded:
 			lost = append(lost, fmt.Sprintf("lease %s ended%s", r.ID, endedBy(r.EndedBy)))
+		case wire.CodeNotRenewed:
+			unrenewed = append(unrenewed, r.ID)
 		default:
 			lost = append(lost, fmt.Sprintf("the broker has no record of lease %s", r.ID))
 		}
@@ -402,6 +404,11 @@ func (a *app) leaseCheck(h adapter.Holder, an *analysis, cause string) error {
 	if len(lost) > 0 {
 		return &refusedError{text: "git refused the push by a lease check, which is not fencing, because " + cause + ". " +
 			strings.Join(lost, "; ") + ". Stop pushing in this domain and report to the user"}
+	}
+
+	if len(unrenewed) > 0 {
+		return fmt.Errorf("%s, so the push gets a lease check and not fencing. The broker did not renew lease %s, which is not a "+
+			"lost lease: %w. Push again later", cause, strings.Join(unrenewed, ", "), exitcode.ErrCouldNotVerify)
 	}
 
 	return nil

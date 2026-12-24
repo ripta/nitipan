@@ -328,13 +328,20 @@ different value. A busy office behind one address approves or admits its machine
 | Unapproved labels | 500 |
 | Expiry of an idle unapproved label | 90 days |
 | Last-contact save interval | 1 hour |
-| Machine ID, host, and user in a registration | 256 bytes each |
+| Machine ID, host, user, and node version in a registration | 256 bytes each |
 | Pairing hash | 128 bytes |
 | Claim description | 4 KiB |
 | Each name or path in a claim | 4 KiB, matching Linux `PATH_MAX` |
 | Names and paths in a claim | 1,024 |
-| Whole claim | 256 KiB |
-| Leases, and stored results, per unapproved label | 64 each |
+| Root commits in one claim entry, and the bytes of each | 256 and 64 |
+| Whole claim | 32 KiB |
+| Each holder field of a claim, the user a claim acts for, and a sending agent | 256 bytes |
+| Each holder field of a release or break, cut and not refused | 256 bytes |
+| A claim's anchor, and a mirrored lease's ID | 64 bytes |
+| Reason of a mail ack, cut and not refused | 256 bytes |
+| Body of an expired message in a mail report | 64 KiB, as a sent message |
+| Leases per unapproved label | 64 |
+| Stored results per unapproved label | 1,024 |
 | Bytes across one unapproved label's leases and results | 256 KiB |
 | Each text field of a mirrored lease | 4 KiB |
 | Whole stored result | 64 KiB |
@@ -345,6 +352,9 @@ different value. A busy office behind one address approves or admits its machine
 | Pending admissions | 1,000, each expiring after 30 days |
 | Unfinished sign-ins | 10,000 |
 
+A field's size is the bytes of its decoded text. The sizes of the whole claim and the stored result are their marshaled
+JSON, where Go's encoder expands some characters.
+
 Tests check these rules, so a later change to one value cannot break them:
 
 - All sources together can register twice the label cap within one lease term, so every unapproved label reconnects
@@ -354,10 +364,16 @@ Tests check these rules, so a later change to one value cannot break them:
   address reconnects after a restart
 - The global burst, plus what the global limit refills in 30 seconds, is below the label cap. A node retries at most 30
   seconds apart, so a flood cannot evict a waiting machine between two of its registrations
-- Snapshots from a full cap of connected unapproved nodes use at most a fifth of the global rate for other calls
+- Snapshots from a full cap of connected unapproved nodes use at most a fifth of the global rate for other calls,
+  counting one snapshot that writes from each node in a lease term
+- A granted claim of the largest size with no overlaps is stored whole
+- One label's byte budget holds three of the largest claims
+- The count of stored results does not stop claim and release pairs of small claims before the byte budget does
 
-The byte budget bounds what unapproved labels hold to about 125 MiB at a full cap. A result is capped at 64 KiB however
-much mirrored text it overlaps.
+The byte budget bounds what unapproved labels add by limited calls to about 125 MiB at a full cap. Two things can pass
+it. A release of a held lease stores its result past the budget, and a label holds at most 64 leases to release. Another
+node's text on a lease, such as who broke it, counts against the label that holds it. A result is capped at 64 KiB
+however much mirrored text it overlaps.
 
 Fields in the config file were rejected as settings nobody asked for. The values first proposed in this review were
 rejected. A global rate of 120 a minute let only 600 of 1,000 labels register again within a lease term after a restart.
@@ -435,16 +451,20 @@ rejected.
 
 ### Version skew
 
-Amended 2026-12-21; see Decision Log.
+Amended 2026-12-23; see Decision Log.
 
-The broker and each node are separate deploy units. This proposal adds one message: a result code for a single
-renewal item that a limit refused. A refused whole call is an error status, never a success answer. A refused item in
+The broker and each node are separate deploy units. This proposal adds one message: a result code, `not_renewed`, for a
+single renewal item that a limit refused, or whose liveness is not a known value. A refused whole call is an error status, never a success answer. A refused item in
 a renew call carries the new code, so the other items in the call still renew.
 
 - **Older node, newer broker:** a refused registration is an ordinary error. The node warns and retries with backoff, as
   it does today. A refused claim is an ordinary refusal, which the node passes to the CLI. A refused release is passed
   to the CLI. An older node ignores a renewal result code it does not know, since its handler has no default case. It
-  keeps the lease and tries again. It also keeps registering in a loop while it is unpaired, as it does today
+  keeps the lease and tries again. It also keeps registering in a loop while it is unpaired, as it does today. An older
+  unapproved node never acks an end fact whose sidecar is missing, so the fact counts until the node upgrades
+- **Older CLI, newer node or broker, on a renewal:** the CLI is the same binary as the node. One that predates the code
+  reads it in `renew` and in a push's lease check as a lease the broker has no record of. The sidecar stays, so the lease
+  survives. Upgrading the binary clears it
 - **Newer node, older broker:** the new code never arrives. The ping after a refusal uses a route an older broker
   already serves
 
@@ -493,13 +513,16 @@ None.
 - **Mirrored text and rotated labels still grow the store** — likelihood: low, impact: high.
   In a probe, one snapshot with 1 MiB of text made each later claim that overlapped it add about 3 MB. A snapshot with 5,000
   short leases made each one add about 4 MB. Results also outlive a label that a host rotates away. The counts and sizes
-  in "Limits are constants with stated rules" alone would allow 500 labels × 128 claims of up to 256 KiB. Mitigation:
+  in "Limits are constants with stated rules" alone would allow 500 labels × 1,024 results of up to 64 KiB. Mitigation:
   every stored text field has a length limit, a result has a total size limit, an unapproved label has a byte budget,
   and its results go with it.
 - **A limit refuses honest work** — likelihood: low, impact: medium.
   A claim size or lease count set too low refuses a real claim. The claim limits apply to every node, and they are
-  constants, so only a new build raises them. Mitigation: M3 measures the largest claims nitipan writes on real repos
-  before it sets the values, and the refusal names the limit. Approving the machine lifts the count and the rate.
+  constants, so only a new build raises them. An unapproved node can also make only so many claims in the 7 days a result
+  is kept. The byte budget allows about 180 claim and release pairs of one path from an agent session, and about 280 of
+  the smallest claim. The result count allows 512. Mitigation: M3 measures the largest claims nitipan writes on real repos
+  before it sets the values, and the refusal names the limit. Approving the machine lifts the counts, the budget, and the
+  rate.
 - **A host fills the cap with labels it keeps connected** — likelihood: low, impact: medium.
   With cross-user features off, an unbound label may hold a stream open, and a label with an open stream is never
   evicted. One source fills 500 labels in about 23 minutes. Every machine that was not approved or admitted in advance
@@ -650,7 +673,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M3: Bound what an unapproved node can store
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - A claim with a field over its size limit is refused with no store write, from an approved node too
 - A claim with a 4 KiB path is accepted
@@ -670,6 +693,35 @@ Amended 2026-12-23; see Decision Log.
 - Taken and ended leases count toward the lease count until their node acks them
 - An approved node is held to no count or rate
 - A newer node that gets the new result code for a refused renewal item keeps the lease and tells its holder why
+
+**As built:**
+
+- A size refusal is status 413 with the code `too_large`. A release and a break are never refused for a holder's size.
+  They cut the holder text they store. `acquire`, `advertise`, and `request` refuse a `--name` over 256 bytes before
+  they take anything
+- A release that finds nothing is answered `not_found` past a count or the budget, and its result is not stored. The
+  rate still applies to it
+- Found and fixed: a claim under another node's lease ID replaced that lease once the first result had expired. It is now
+  refused with status 409 and code `bad_request`
+- A count or byte refusal is 429 `unavailable` that names the
+  limit and `approve`, with no `Retry-After`. A rate refusal is 429 `unavailable` with `Retry-After`
+- A node is held to the counts, the budget, and the rate unless its label is pinned to its key. Admission does not count
+- A count or budget is judged on the state the change would leave, from that node's rows alone. A call that raises none
+  of them passes, so a node already over one can still give leases up
+- The new renewal code is `not_renewed`. The node keeps the lease and writes one notice for each revision of it. `renew`
+  and a push's lease check report that they could not verify
+- A node acks an end fact that has no sidecar, so the fact cannot count against its label for ever
+- A limited node's release of a held lease, and its snapshot that drops a lease, take from the rate and are never
+  refused by it. A release that ends another node's lease, or ends nothing, is limited
+- A stored result over its limit loses overlaps first, then keeps only the IDs of other leases, then has its message
+  and its lease's text cut, and last lists fewer other leases
+- A mirrored lease with an oversize field is kept as a lease the broker cannot read. One with an oversize ID is dropped
+- A mail ack's reason is cut and not refused
+- Removing a label also removes its nodes' stored results
+- The claim sizes are measured in the broker's tests. Two environment variables add checkouts and fixture repos
+- Found and fixed: a registration's node version had no length limit, and the broker logged it whole
+- Measured under the race detector, in one `make ci`: the broker tests take 51 s, the node tests 39 s, and the CLI tests
+  222 s
 
 ### M4: Delete a forgotten label
 
@@ -835,6 +887,117 @@ Amended 2026-12-23; see Decision Log.
   `forbidden` code an unbound label while the features are on and another user's label while they are off. The node
   cannot tell them apart and waits on both. The text of "An unpaired node pings instead of registering again" is the
   user's and is unchanged.
+- 2026-12-23: Claim sizes measured before the limits were set. Sizes are bytes of marshaled JSON, from the derivation
+  nitipan runs, with case folding and normalization on. The measurement is in `internal/broker/claim_measure_test.go`.
+
+  | Claim | Entries | Claim | Stored result |
+  |-------|---------|-------|---------------|
+  | nitipan, whole checkout | 1 | 542 | 706 |
+  | nitipan, every top-level entry | 21 | 2,679 | 2,841 |
+  | nitipan, every top-level entry, 4 KiB description | 21 | 6,766 | 6,932 |
+  | A second, larger checkout, whole | 1 | 585 | 749 |
+  | The same, every top-level entry | 40 | 6,452 | 6,617 |
+  | The same, every top-level entry, 4 KiB description | 40 | 10,539 | 10,705 |
+  | Fixture: 16 root commits | 1 | 1,187 | 1,352 |
+  | Fixture: 256 root commits | 1 | 11,507 | 11,668 |
+  | Fixture: 256 short paths | 256 | 30,907 | 31,075 |
+  | Fixture: 320 short paths | 320 | 38,523 | 38,688 |
+  | Fixture: 384 short paths | 384 | 46,139 | 46,309 |
+  | Fixture: 128 submodules | 129 | 13,214 | 13,378 |
+  | Fixture: nested 4 superprojects deep | 5 | 1,024 | 1,186 |
+  | Fixture: 8 roots, 20 submodules, 16 paths | 16 | 7,163 | 7,328 |
+  | Fixture: SHA-256, 16 roots | 1 | 1,571 | 1,732 |
+  | Fixture: one path of 4,095 bytes | 1 | 4,637 | 4,803 |
+
+  A short path costs about 120 bytes, a submodule about 100, and a SHA-1 root about 43 in each entry that lists it.
+- 2026-12-23 (run best guess): The whole-claim limit drops from 256 KiB to 32 KiB. The largest measured claim on a real
+  checkout is about 10 KiB. A claim of 256 KiB would not fit one stored result of 64 KiB, or the byte budget of 256 KiB
+  more than once. The limit binds approved nodes too. The shapes that cross it are about 270 short paths in one claim,
+  or about 320 submodules. The refusal says to claim fewer paths at once, which does not help a claim of one checkout
+  that holds that many submodules. The limit of 1,024 entries stays, though the whole claim is reached first. The stored result and the budget keep their
+  values. Two rules were added for them.
+- 2026-12-23 (run best guess): The limits table gained the root commits of an entry, the holder fields, the user acted
+  for, the sending agent, the anchor, a mirrored lease's ID, a mail ack's reason, an expired message's body, and the node
+  version. Each is node text the store or the log keeps. "Field size limits" is the user's decision and is unchanged. A
+  mail ack's reason is cut, since a node acks on its stream's handler, where a refusal ends the session. The run plan gave
+  a holder field 4 KiB or the field's existing cap. It is 256 bytes, since the text lands on another node's lease as who
+  took or ended it.
+- 2026-12-23 (run best guess): "Limits are constants with stated rules" said "One source can register 150 times in one
+  lease term". It holds only when the instant the term ends counts, which it now says. The first rule said nothing about
+  sources, and a full cap behind one untrusted address cannot return in one term, so it and M2's restart check now say
+  "across sources". A rule was added: the global burst plus 30 seconds of refill is below the label cap. The
+  pairing flood check depends on it.
+- 2026-12-23 (run best guess): M2's check said "The node ends its pairing window no later than the broker's code expiry,
+  so a clock difference can only shorten it". The node's window is timed by its wall clock, so a backward step of that
+  clock lengthens it. The check now says what holds.
+- 2026-12-23 (run best guess): "Approving or admitting a machine before its first registration" says an entry is tied to
+  the first machine that presents its key, also when refused. A registration refused by the rate limit writes nothing,
+  so it ties nothing. Only a match that is not exempt reaches the limit.
+- 2026-12-23 (run best guess): M2's check said "While cross-user features are on, an unpaired node pings after a refusal
+  and registers again only once the ping succeeds or answers that its key is unknown". The broker refuses with the same
+  `forbidden` code an unbound label while the features are on and another user's label while they are off. The node
+  cannot tell them apart and waits on both. The text of "An unpaired node pings instead of registering again" is the
+  user's and is unchanged.
+- 2026-12-23: Claim sizes measured before the limits were set. Sizes are bytes of marshaled JSON, from the derivation
+  nitipan runs, with case folding and normalization on. The measurement is in `internal/broker/claim_measure_test.go`.
+
+  | Claim | Entries | Claim | Stored result |
+  |-------|---------|-------|---------------|
+  | nitipan, whole checkout | 1 | 542 | 706 |
+  | nitipan, every top-level entry | 21 | 2,679 | 2,841 |
+  | nitipan, every top-level entry, 4 KiB description | 21 | 6,766 | 6,932 |
+  | A second, larger checkout, whole | 1 | 585 | 749 |
+  | The same, every top-level entry | 40 | 6,452 | 6,617 |
+  | The same, every top-level entry, 4 KiB description | 40 | 10,539 | 10,705 |
+  | Fixture: 16 root commits | 1 | 1,187 | 1,352 |
+  | Fixture: 256 root commits | 1 | 11,507 | 11,668 |
+  | Fixture: 256 short paths | 256 | 30,907 | 31,075 |
+  | Fixture: 320 short paths | 320 | 38,523 | 38,688 |
+  | Fixture: 384 short paths | 384 | 46,139 | 46,309 |
+  | Fixture: 128 submodules | 129 | 13,214 | 13,378 |
+  | Fixture: nested 4 superprojects deep | 5 | 1,024 | 1,186 |
+  | Fixture: 8 roots, 20 submodules, 16 paths | 16 | 7,163 | 7,328 |
+  | Fixture: SHA-256, 16 roots | 1 | 1,571 | 1,732 |
+  | Fixture: one path of 4,095 bytes | 1 | 4,637 | 4,803 |
+
+  A short path costs about 120 bytes, a submodule about 100, and a SHA-1 root about 43 in each entry that lists it.
+- 2026-12-23 (run best guess): The whole-claim limit drops from 256 KiB to 32 KiB. The largest measured claim on a real
+  checkout is about 10 KiB. A claim of 256 KiB would not fit one stored result of 64 KiB, or the byte budget of 256 KiB
+  more than once. The limit binds approved nodes too. The shapes that cross it are about 270 short paths in one claim,
+  or about 320 submodules. The refusal says to claim fewer paths at once, which does not help a claim of one checkout
+  that holds that many submodules. The limit of 1,024 entries stays, though the whole claim is reached first. The stored result and the budget keep their
+  values. Two rules were added for them.
+- 2026-12-23 (run best guess): The limits table gained the root commits of an entry, the holder fields, the user acted
+  for, the sending agent, the anchor, a mirrored lease's ID, a mail ack's reason, an expired message's body, and the node
+  version. The run plan gave a holder field 4 KiB or the field's existing cap. It is 256 bytes, since the text lands on
+  another node's lease as who took or ended it. Each is node text the store or the log keeps. "Field size limits" is the user's decision and is unchanged. A
+  mail ack's reason is cut, since a node acks on its stream's handler, where a refusal ends the session.
+- 2026-12-23 (run best guess): "Limits are constants with stated rules" said the byte budget bounds what unapproved labels
+  hold to about 125 MiB. It now names what can pass it. The snapshot rule now says that it counts one writing snapshot from
+  each node in a lease term. A node sends a snapshot on each local change, so only one that drops a lease draws on the
+  rate. It is never refused.
+- 2026-12-23 (run best guess): "What an unapproved node can store" says a release that ends a held lease is never refused.
+  A release can also end another node's lease that the caller's user may end. That one is limited, as is a release that
+  ends nothing. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): That decision also says a stored result has a total size limit, and that a replay may then
+  list fewer overlaps. Overlaps alone do not bound a result, since it can list other leases and name their holders. A
+  result over the limit loses overlaps first, then keeps only the IDs of other leases, then has its message and its own
+  lease's text cut, and last lists fewer other leases. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): A mirrored lease with an oversize field is kept as a lease the broker cannot read, under
+  its ID, and the snapshot is accepted. One whose ID is itself over 64 bytes is dropped. No claim can anchor on it,
+  since a claim's anchor has the same limit.
+- 2026-12-23 (run best guess): "Version skew" gained the older CLI. It reads `not_renewed` as a lease the broker has no
+  record of. It also gained the older unapproved node's end fact whose sidecar is missing, which counts until the node
+  upgrades.
+- 2026-12-23 (run best guess): The count of stored results per unapproved label rose from 64 to 1,024, and left the lease
+  count at 64. A count of 64 stopped a node at about 32 claim and release pairs in 7 days, while those used under a fifth
+  of the byte budget. The byte budget now binds first for small claims. A rule was added for it. The risk "Mirrored text
+  and rotated labels" now states what the new count and the sizes alone would allow.
+- 2026-12-23 (run best guess): A release or a break is not refused for the size of a holder field. It cuts the text. A
+  refused one would leave a lease claimed before the limit held for ever.
+- 2026-12-23 (run best guess): A release that ends nothing is answered without a stored result past a count or the budget.
+  A node whose release was refused would ask again on every pass. "What an unapproved node can store" says such a release
+  stays limited, and the rate still limits it. The text is the user's and is unchanged.
 
 ## References
 

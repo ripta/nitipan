@@ -34,6 +34,10 @@ description belongs to one lease. A flag you leave out keeps its stored value.`,
 }
 
 func (a *app) runAdvertise(cmd *cobra.Command) error {
+	if err := checkName(cmd); err != nil {
+		return err
+	}
+
 	req := lease.AdvertiseRequest{
 		Name:        optString(cmd, "name"),
 		Mode:        optString(cmd, "permission-mode"),

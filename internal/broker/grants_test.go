@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -605,5 +607,104 @@ func TestSubstituteActingForPreventsCrossUserClaiming(t *testing.T) {
 
 	if leases[0].ActingFor != owner.UserLabel {
 		t.Errorf("stored lease ActingFor = %q, want the label's bound user %q", leases[0].ActingFor, owner.UserLabel)
+	}
+}
+
+type livenessTest struct {
+	Name, Liveness string
+
+	// Lapsed lets the lease's term run out before the renewal.
+	Lapsed bool
+}
+
+var unknownLivenessTests = []livenessTest{
+	{Name: "empty on a live lease"},
+	{Name: "a word the broker does not know", Liveness: "asleep"},
+	{Name: "a long one on a lapsed lease", Liveness: strings.Repeat("x", 4096), Lapsed: true},
+}
+
+// TestARenewalWithAnUnknownLivenessIsRefused catches node text stored as a lease's liveness, which has no
+// other bound.
+func TestARenewalWithAnUnknownLivenessIsRefused(t *testing.T) {
+	for _, test := range unknownLivenessTests {
+		t.Run(test.Name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.register(laptop)
+			h.claim(laptop, "L1", wire.ReachUser, name("a"), "a")
+
+			if test.Lapsed {
+				h.pass(testTerm + time.Second)
+				h.b.Sweep()
+			}
+
+			before := h.writes()
+
+			var out wire.Renewed
+
+			h.call(laptop, wire.PathRenew, wire.Renew{
+				Version: wire.Current, Items: []wire.RenewItem{{ID: "L1", Liveness: test.Liveness}},
+			}, &out)
+
+			if len(out.Results) != 1 || out.Results[0].Code != wire.CodeNotRenewed || h.writes() != before {
+				t.Fatalf("results %+v after %d writes, want a refused item and no write", out.Results, h.writes()-before)
+			}
+
+			if got := h.b.Leases()[0].Liveness; test.Liveness != "" && got == test.Liveness {
+				t.Error("the broker kept the unknown liveness")
+			}
+		})
+	}
+}
+
+type takenIDTest struct {
+	Name string
+
+	// End leaves the laptop's lease "L1" in the state the case is about.
+	End func(h *harness)
+}
+
+var takenIDTests = []takenIDTest{
+	{Name: "a live lease", End: func(*harness) {}},
+	{Name: "an end fact", End: func(h *harness) {
+		if rec := h.admin(http.MethodPost, AdminPathBreak, map[string]string{"lease_id": "L1"}); rec.Code/100 != 2 {
+			h.t.Fatalf("break: %d %s", rec.Code, rec.Body)
+		}
+	}},
+}
+
+// TestAClaimUnderAnotherNodesLeaseIDIsRefused catches a claim that replaces another node's lease once
+// the result of the claim that made it has expired.
+func TestAClaimUnderAnotherNodesLeaseIDIsRefused(t *testing.T) {
+	for _, test := range takenIDTests {
+		t.Run(test.Name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.twoNodes()
+			h.pastGrace()
+			h.claim(laptop, "L1", wire.ReachUser, name("a"), "a")
+			test.End(h)
+
+			h.b.mu.Lock()
+			h.b.g.outcomes["L1"].At = h.wall.Now().Add(-OutcomeTTL - time.Hour)
+			h.b.mu.Unlock()
+			h.b.Sweep()
+
+			if _, ok := h.data().Outcomes["L1"]; ok {
+				t.Fatal("setup: the result did not expire")
+			}
+
+			before := h.data().Leases["L1"]
+
+			req := claimOf("L1", "b")
+			req.Holder = holder("s")
+
+			status, _, e := h.post(studio, wire.PathClaim, req, nil)
+			if status != http.StatusConflict || e.Code != wire.CodeBadRequest {
+				t.Errorf("status %d, code %q: %s", status, e.Code, e.Message)
+			}
+
+			if after := h.data().Leases["L1"]; !bytes.Equal(after, before) {
+				t.Errorf("the lease changed to %s", after)
+			}
+		})
 	}
 }

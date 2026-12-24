@@ -1,6 +1,6 @@
 # A registration's node version has no length limit
 
-**Status:** open
+**Status:** fixed
 
 ## Observed
 

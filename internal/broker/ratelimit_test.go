@@ -73,6 +73,16 @@ func TestTheDefaultLimitsKeepTheirRules(t *testing.T) {
 	}
 }
 
+// TestSnapshotsLeaveMostOfTheWriteRateToOtherCalls catches a label cap, a term, or a ceiling changed
+// so that a full cap of connected machines, one writing snapshot each a term, starves every other call.
+func TestSnapshotsLeaveMostOfTheWriteRateToOtherCalls(t *testing.T) {
+	perMinute := float64(DefaultLimits.UnapprovedLabels) * float64(time.Minute) / float64(DefaultTerm)
+
+	if atMost := float64(DefaultLimits.WritesPerMinute) / 5; perMinute > atMost {
+		t.Errorf("snapshots take %.0f writes a minute, want at most %.0f", perMinute, atMost)
+	}
+}
+
 // TestOneSourceGetsItsBurstAndThenItsRate pins the per-source bucket to its numbers: 50 at once, then
 // one every 3 s, which makes 150 in a term only when the instant the term ends counts.
 func TestOneSourceGetsItsBurstAndThenItsRate(t *testing.T) {

@@ -331,11 +331,11 @@ When nothing can be evicted, a registration that needs a new label is refused. T
 names `nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. See
 [Users and access](users-and-access.md). Labels the store already holds are never refused for the cap.
 
-Removing a label removes its node, its pending keys, its pairing code, and its lapsed leases. The same node makes the
-label again when it next registers.
+Removing a label removes its node, its pending keys, its pairing code, its lapsed leases, and the stored results of
+its requests. The same node makes the label again when it next registers. A request it retries then runs again.
 
-A registration's machine ID, host name, and user name are each at most 256 bytes. A pairing hash is at most 128 bytes.
-A longer value is refused and nothing is stored.
+A registration's machine ID, host name, user name, and node version are each at most 256 bytes. A pairing hash is at
+most 128 bytes. A longer value is refused and nothing is stored.
 
 The broker saves each node's last contact at most once an hour, or sooner when it writes the store for another reason.
 It saves when a waiting key was last presented the same way. A registration that changes nothing else writes nothing.
@@ -365,6 +365,84 @@ The same key under another machine ID is limited like any other.
 A registration over a limit is refused with status 429, a `Retry-After` header, and a message that names
 `nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. It stores nothing. The node
 retries with its usual backoff. The broker logs the number of refusals about twice a minute, not one line for each.
+
+## Storage and write limits
+
+The broker stores text that nodes send, and it rewrites its whole store file on each change. So it bounds the size of
+that text for every node. It also bounds what a node nobody approved may keep, and how often it may write.
+
+### Field sizes
+
+These apply to every node, approved ones included. A call over one is refused with status 413 and code `too_large`, and
+nothing is stored. A release and a break are the exception for holder fields, as below.
+
+| Field                                                              | Limit    |
+| ------------------------------------------------------------------ | -------- |
+| A claim's description                                              | 4 KiB    |
+| A path or name in a claim                                          | 4 KiB    |
+| Repo entries in one claim. The whole-claim limit is reached first  | 1,024    |
+| Root commits in one repo entry, and the length of each             | 256, 64  |
+| The whole claim, as JSON                                           | 32 KiB   |
+| Each holder field, the user a claim acts for, and a sending agent  | 256 bytes |
+| A claim's anchor ID                                                | 64 bytes |
+| The body of an expired message in a node's mail report             | 64 KiB   |
+
+A claim of a whole checkout is usually under 1 KiB, and one naming every top-level entry of a checkout with 40 of them
+is about 6 KiB. A repo with hundreds of submodules, or a claim of a few hundred paths at once, can pass 32 KiB. Claim
+fewer paths at once, or a path inside one submodule.
+
+The CLI refuses a `--name` over 256 bytes before it takes anything. A lease held from before this limit can still carry
+a longer name. Its wider-reach claim is refused until you set a shorter one with `nitipan advertise --name`.
+
+Four values are cut and never refused:
+
+- The holder fields of a release or a break are cut to 256 bytes. A refused one would leave a lease held for ever.
+- The reason a node gives when it refuses a message is cut to 256 bytes.
+- A mirrored machine lease with a field over 4 KiB is kept as a lease the broker cannot read, under its ID. It takes
+  part in no overlap, and `whoholds` says why. One whose ID is over 64 bytes is dropped. The snapshot that carries it
+  is accepted.
+- The result the broker keeps for a retry is at most 64 KiB. The first answer is always whole. A retry of a longer one
+  gets fewer overlaps, then other leases reduced to their IDs, then a shorter message, then the lease's own text cut,
+  and last fewer other leases.
+
+### What an unapproved node may keep
+
+A node is unapproved until its label is pinned to its key. After the upgrade to these limits, every machine that nobody
+approved is held to them. `nitipan broker approve` lifts them. Admitting a machine past the label cap does not.
+
+| Limit per label                          | Value   |
+| ---------------------------------------- | ------- |
+| Leases                                   | 64      |
+| Stored request results                   | 1,024   |
+| Bytes of leases and results together     | 256 KiB |
+
+A lease that was taken or ended counts until its node acks it. A result counts for the 7 days the broker keeps it. A
+call past a limit is refused with status 429 and code `unavailable`. The message names the limit and
+`nitipan broker approve`. It stores nothing.
+
+A release of a lease the node holds is never refused, so it can take a node past the count of results or the byte budget.
+A release that finds nothing is answered at either limit, and its result is not stored.
+
+Claims and releases add up, and the byte budget binds first. A claim and release pair of one path from an agent session
+stores about 1,400 bytes, so a node can make about 180 such pairs in 7 days. The smallest pair stores about 940 bytes,
+which allows about 280. The count of results would allow 512. Larger claims allow fewer pairs.
+
+### How often an unapproved node may write
+
+| Limit on calls that change the store | Value                        |
+| ------------------------------------ | ---------------------------- |
+| From one source                      | 100 at once, then 10 a second |
+| From all sources                     | 3,000 a minute               |
+
+A source is the same as for [registration limits](#registration-limits). A claim, a break, a release of another node's
+lease or of nothing, a revival of a lapsed lease, a fence report that raises the counter, a pairing code, and a mail
+ack or report about mail the broker holds each count. A call over a limit is refused with status 429, code `unavailable`, and a
+`Retry-After` header.
+
+These are never refused for the rate: a release of a lease the node holds, a snapshot, a heartbeat, and a renewal of a
+lease within its term. Such a release still draws on the limit, and so does a snapshot that drops a lease. A revival the rate refuses answers
+`not_renewed` for that lease, and the other leases in the same call are renewed. So does an item whose liveness the
+broker does not know. An approved node is held to no rate. The broker logs the number of refusals about twice a minute.
 
 ## Backup and restore
 
