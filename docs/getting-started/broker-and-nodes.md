@@ -24,8 +24,9 @@ and install nitipan for it as in [Installing nitipan](install.md).
 Give the broker a TLS certificate and key for `broker.example.com`.
 
 - Mail needs HTTPS. A node that reaches the broker over plain HTTP gets leases and no mail.
-- Without a certificate, the broker refuses to listen on a public or wildcard address. A loopback or private address
-  is allowed in plain HTTP, but the node warns that anyone on the path can read and change leases.
+- Without a certificate, the broker refuses to listen on a public or wildcard address, unless it runs with
+  `--insecure` behind something that terminates TLS. A loopback or private address is allowed in plain HTTP, but the
+  node warns that anyone on the path can read and change leases.
 
 A certificate from a private CA works. Each node then names that CA in its own config.
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -91,27 +92,41 @@ type listenCase struct {
 	Addr string
 	TLS  bool
 	Err  bool
+
+	// Insecure is whether the address is still refused with the listen rules lifted.
+	Insecure bool
 }
 
 var listenCases = []listenCase{
-	{"loopback without TLS", "127.0.0.1:8443", false, false},
-	{"IPv6 loopback without TLS", "[::1]:8443", false, false},
-	{"localhost without TLS", "localhost:8443", false, false},
-	{"private without TLS", "10.0.0.5:8443", false, false},
-	{"public without TLS", "203.0.113.9:8443", false, true},
-	{"IPv4 wildcard without TLS", "0.0.0.0:8443", false, true},
-	{"bare port is a wildcard", ":8443", false, true},
-	{"IPv6 wildcard without TLS", "[::]:8443", false, true},
-	{"wildcard with TLS", "0.0.0.0:8443", true, false},
-	{"public with TLS", "203.0.113.9:8443", true, false},
-	{"no port", "127.0.0.1", false, true},
+	{"loopback without TLS", "127.0.0.1:8443", false, false, false},
+	{"IPv6 loopback without TLS", "[::1]:8443", false, false, false},
+	{"localhost without TLS", "localhost:8443", false, false, false},
+	{"private without TLS", "10.0.0.5:8443", false, false, false},
+	{"public without TLS", "203.0.113.9:8443", false, true, false},
+	{"IPv4 wildcard without TLS", "0.0.0.0:8443", false, true, false},
+	{"bare port is a wildcard", ":8443", false, true, false},
+	{"IPv6 wildcard without TLS", "[::]:8443", false, true, false},
+	{"wildcard with TLS", "0.0.0.0:8443", true, false, false},
+	{"public with TLS", "203.0.113.9:8443", true, false, false},
+	{"no port", "127.0.0.1", false, true, true},
 }
 
+// TestCheckListenRefusesPublicAndWildcardAddressesWithoutACertificate also catches a bypass that lets a
+// malformed address through, and a refusal that does not name the flag that lifts it.
 func TestCheckListenRefusesPublicAndWildcardAddressesWithoutACertificate(t *testing.T) {
 	for _, tc := range listenCases {
 		t.Run(tc.Name, func(t *testing.T) {
-			if err := CheckListen(tc.Addr, tc.TLS); (err != nil) != tc.Err {
+			err := CheckListen(tc.Addr, tc.TLS, false)
+			if (err != nil) != tc.Err {
 				t.Errorf("CheckListen(%q, %v) = %v, want error %v", tc.Addr, tc.TLS, err, tc.Err)
+			}
+
+			if tc.Err && !tc.Insecure && !strings.Contains(err.Error(), "--insecure") {
+				t.Errorf("the refusal does not name --insecure: %v", err)
+			}
+
+			if err := CheckListen(tc.Addr, tc.TLS, true); (err != nil) != tc.Insecure {
+				t.Errorf("insecure CheckListen(%q, %v) = %v, want error %v", tc.Addr, tc.TLS, err, tc.Insecure)
 			}
 		})
 	}
@@ -127,6 +142,19 @@ func TestServeRefusesAWildcardWithoutACertificateBeforeListening(t *testing.T) {
 
 	if err := h.b.Serve(t.Context(), "127.0.0.1:0", "cert.pem", ""); err == nil {
 		t.Error("a certificate without a key was accepted")
+	}
+}
+
+// TestHealthAnswersWithoutAKey catches a probe route that asks for a node key, or that tells the
+// caller anything.
+func TestHealthAnswersWithoutAKey(t *testing.T) {
+	h := newHarness(t, nil)
+
+	rec := httptest.NewRecorder()
+	h.b.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Errorf("GET /healthz = %d %q, want 200 with an empty body", rec.Code, rec.Body.String())
 	}
 }
 

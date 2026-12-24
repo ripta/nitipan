@@ -63,7 +63,8 @@ Create %[1]s:
 
   {"version": "1.0", "listen": "127.0.0.1:8443", "cert_file": "/path/cert.pem", "key_file": "/path/key.pem"}
 
-Without a certificate and key the broker refuses to listen on a public or wildcard address. "store" sets the
+Without a certificate and key the broker refuses to listen on a public or wildcard address, unless it runs as
+nitipan broker --insecure behind something that terminates TLS. "store" sets the
 store file, which must be on a local volume that no sync service owns. The default is under
 ~/Library/Application Support/nitipan.
 

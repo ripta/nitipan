@@ -82,8 +82,9 @@ because a LaunchAgent gets no shell environment.
 
 ### Ownership and permissions
 
-Both the directory `~/.config/nitipan` and the file must be owned by the OS user the broker runs as. Neither may be
-writable by its group or by others. The broker refuses to start otherwise:
+The directory `~/.config/nitipan` must be owned by the OS user the broker runs as. The file must be owned by that user
+or by root. A secret mounted into a container belongs to root. Neither may be writable by its group or by others. The
+broker refuses to start otherwise:
 
 ```
 nitipan: /Users/nitipan-broker/.config/nitipan/broker.json is writable by its group or others (mode 0664): config path is not safe to read
@@ -118,10 +119,11 @@ No path in the file is expanded. Write `/Users/nitipan-broker/...`, not `~/...`.
 
 Without TLS, the broker listens only on a loopback or private address. It refuses a public address and a wildcard bind
 such as `0.0.0.0:8443`, since a wildcard listens on every interface. A host name other than `localhost` counts as
-public, because answering would need a DNS lookup that could change. The refusal reads:
+public, because answering would need a DNS lookup that could change. `--insecure`, described below, lifts this rule. The
+refusal reads:
 
 ```
-listen address "0.0.0.0:8443" is public or a wildcard, and no certificate is configured. Set cert_file and key_file, or listen on a loopback or private address
+listen address "0.0.0.0:8443" is public or a wildcard, and no certificate is configured. Set cert_file and key_file, listen on a loopback or private address, or run nitipan broker --insecure when something in front of the broker terminates TLS
 ```
 
 With `cert_file` and `key_file` set, any listen address is allowed.
@@ -129,6 +131,11 @@ With `cert_file` and `key_file` set, any listen address is allowed.
 TLS may end at an ingress in front of the broker. The broker then listens on plain HTTP on a loopback or private
 address. Each node verifies the ingress's certificate. Cross-user features have a stricter rule. They need the broker's
 own listener on loopback, or serving TLS itself. See [Users and access](users-and-access.md).
+
+`nitipan broker --insecure` lets the broker listen on any address without a certificate. Use it only when something in
+front of the broker terminates TLS, and nothing else can reach the broker's port. Otherwise node credentials cross the
+network in the clear. The broker logs a warning at start. The flag does not change which listeners cross-user features
+accept.
 
 ### Proxies in front of the broker
 

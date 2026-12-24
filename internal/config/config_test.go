@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,6 +92,84 @@ func TestLoadBrokerReadsTheListenAddress(t *testing.T) {
 	got, err := LoadBroker(home, os.Getuid())
 	if err != nil || got.Listen != "127.0.0.1:9" || got.Store != "/s" {
 		t.Errorf("LoadBroker = %+v, %v", got, err)
+	}
+}
+
+type ownerTest struct {
+	Name     string
+	FileMode os.FileMode
+
+	// DirRoot and FileRoot have root own the directory or the file. FileOther has a third user own the
+	// file. Everything else belongs to the daemon's user.
+	DirRoot   bool
+	FileRoot  bool
+	FileOther bool
+
+	// Broker and Node say whether each loader reads the file.
+	Broker bool
+	Node   bool
+}
+
+type loadResult struct {
+	daemon string
+	err    error
+	loads  bool
+}
+
+var ownerTests = []ownerTest{
+	{Name: "own file", FileMode: 0o600, Broker: true, Node: true},
+	{Name: "root-owned file", FileMode: 0o644, FileRoot: true, Broker: true},
+	{Name: "root-owned directory", FileMode: 0o600, DirRoot: true},
+	{Name: "root-owned group-writable file", FileMode: 0o620, FileRoot: true},
+	{Name: "root-owned world-writable file", FileMode: 0o602, FileRoot: true},
+	{Name: "a third user's file", FileMode: 0o600, FileOther: true},
+}
+
+// TestOwnersEachDaemonAccepts catches a broker that refuses a mounted secret, which root owns, and a
+// loader that takes a file from a user it must not trust.
+func TestOwnersEachDaemonAccepts(t *testing.T) {
+	const uid, other = 1000, 1001
+
+	for _, test := range ownerTests {
+		t.Run(test.Name, func(t *testing.T) {
+			body := `{"version":"1.0","broker":"http://b","listen":"127.0.0.1:1"}`
+			home := writeConfig(t, BrokerFile, body, 0o700, test.FileMode)
+
+			node := filepath.Join(Dir(home), NodeFile)
+			if err := os.WriteFile(node, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Chmod(node, test.FileMode); err != nil {
+				t.Fatal(err)
+			}
+
+			owner := func(path string, _ fs.FileInfo) (int, error) {
+				isDir := path == Dir(home)
+
+				switch {
+				case isDir && test.DirRoot, !isDir && test.FileRoot:
+					return 0, nil
+				case !isDir && test.FileOther:
+					return other, nil
+				}
+
+				return uid, nil
+			}
+
+			_, brokerErr := loadBroker(home, uid, owner)
+			_, nodeErr := loadNode(home, uid, owner)
+
+			for _, got := range []loadResult{{"broker", brokerErr, test.Broker}, {"node", nodeErr, test.Node}} {
+				if got.loads && got.err != nil {
+					t.Errorf("%s: %v", got.daemon, got.err)
+				}
+
+				if !got.loads && !errors.Is(got.err, ErrUnsafe) {
+					t.Errorf("%s error = %v, want %v", got.daemon, got.err, ErrUnsafe)
+				}
+			}
+		})
 	}
 }
 

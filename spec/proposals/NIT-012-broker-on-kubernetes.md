@@ -51,6 +51,10 @@ volume such as EBS or GCE Persistent Disk shows up as one of these. NFS, EFS, an
 overlay filesystem and tmpfs are refused too, since both lose the store with the pod.
 
 **Decided by:** new-proposal, 2026-12-20
+**Correctness fix:** the check admits the whole ext family, which is ext2, ext3, and ext4, and names it as such. The
+three report one magic number, `0xef53`, so `statfs` cannot admit ext4 and refuse the other two. Evidence: the
+`EXT2_SUPER_MAGIC`, `EXT3_SUPER_MAGIC`, and `EXT4_SUPER_MAGIC` constants in `golang.org/x/sys`. Applied by the
+work-queue run, 2026-12-23.
 
 ### One replica with a persistent volume
 
@@ -160,18 +164,20 @@ None.
 - **An upgrade cannot be rolled back without a backup** — likelihood: medium, impact: medium. A newer broker stamps the
   store with its own version as it opens it, and an older broker refuses that store. This is a one-way door on every
   upgrade that changes the store's version.
-  Mitigation: the upgrade docs take a backup before each upgrade, and M3 checks a restore on the user's cluster.
+  Mitigation: the upgrade docs take a backup before each upgrade, and M4 checks a restore on the user's cluster.
 
 ## Milestones
 
 ### M1: Broker changes
 
-**Status:** NOT STARTED
+**Status:** DONE
+
+Amended 2026-12-23; see Decision Log.
 
 - The broker opens a store on ext4, XFS, or Btrfs on Linux
 - The broker refuses a store on NFS, CephFS, overlay, tmpfs, or an unknown type, and the error names the type
 - The macOS check behaves as before
-- `make ci` and Cloud Build pass, including on a container whose temp directory is an overlay filesystem
+- `make ci` passes
 - The broker loads a config file that root owns, and still refuses one that a third user owns
 - The node's config rules are unchanged: it still refuses a config file that root owns
 - With `--insecure`, the broker starts on `0.0.0.0` without TLS and logs a warning
@@ -179,38 +185,69 @@ None.
 - Cross-user features still refuse to turn on there
 - `GET /healthz` answers 200 without a key
 
+**As built:**
+
+- Nothing Linux runs on the development machine. The verdict on each filesystem type is tested on macOS. The `statfs`
+  call that feeds it is only cross-compiled, and first runs under M4.
+- ext2 and ext3 are admitted beside ext4. See Decision Log.
+- The root owner is proven through a substituted owner lookup, since no test can create a root-owned file.
+- Root may own the broker's config file only, not its directory.
+- The `--insecure` warning is logged whenever the flag is set, with or without a certificate.
+- The late refusal of a store at the root of a volume is filed as
+  [a bug](../bugs/20261223-broker-writes-store-before-refusing-its-directory.md).
+- The Cloud Build check moved to M4. See Decision Log.
+
 ### M2: Container image
 
 **Status:** NOT STARTED
 
-- Cloud Build builds the image, and the broker in it runs as a non-root numeric user
-- In Cloud Build, the broker starts in the image with its store on a mounted volume, answers `/healthz`, and exits
-  cleanly on `SIGTERM`. That volume reports ext4, XFS, or Btrfs
-- A build on main pushes the image to Artifact Registry, tagged with the commit, and a pull request build does not
-- `nitipan --version` in the image prints the commit
+Amended 2026-12-23; see Decision Log.
+
+- The Dockerfile builds the broker with a non-root numeric user that has a passwd entry
+- The build config runs `make ci`, builds the image, starts the broker in it with its store on a mounted volume, and
+  pushes only on main
+- The build config's start test waits for `/healthz`, sends `SIGTERM` and expects a clean exit, and prints the mounted
+  volume's filesystem type
+- The build config passes the plugin's `validate-cloudbuild.py`
 
 ### M3: Kustomize base and docs
 
 **Status:** NOT STARTED
 
+Amended 2026-12-23; see Decision Log.
+
 - The base renders with `kustomize build`, and names no registry path or project
 - The base's `runAsUser` and `fsGroup` match the uid and gid of the image's passwd entry
 - The docs say how a deployment sets its image, and how its cluster's pull identity gets the reader role
-- A moved store behaves in the cluster as it did before
-- On the user's cluster, a node registers through the ingress, and `nitipan broker approve` works through `kubectl exec`
-- On the user's cluster, a lease survives deleting the pod
-- On the user's cluster, a node's stream stays connected through the ingress, or the docs name the timeout to raise
 - `docs/operations/` covers deploying, upgrading, and backing up the broker on Kubernetes. That includes rolling
   back an image that never became ready, which takes deleting the stuck pod
 - The upgrade docs take a backup of the store before each upgrade. A newer broker can rewrite the store at a version
   the older one refuses, so a rollback past that point restores the backup
-- On the user's cluster, a store restored from a backup into the claim, with the StatefulSet scaled to zero, opens in
-  the next pod
 - The docs say how to recover when the broker refuses a store directory that is open to its group
 - The NetworkPolicy docs say the policy takes effect only on a cluster that enforces NetworkPolicy
 - When the broker has NIT-011's `trusted_proxies` setting, the Kubernetes docs set it to every proxy hop in front of the
   broker, such as both the front end and the load balancer of GKE's HTTP(S) load balancer. A missing hop counts every
-  node as one source. Amended 2026-12-21; see Decision Log.
+  node as one source
+
+### M4: Live checks
+
+**Status:** NOT STARTED
+**Live after:** NIT-012 M3 deployed
+
+The checks that need a Cloud Build run or the user's cluster.
+
+- Cloud Build passes, including on a container whose temp directory is an overlay filesystem
+- Cloud Build builds the image, and the broker in it runs as a non-root numeric user
+- In Cloud Build, the broker starts in the image with its store on a mounted volume, answers `/healthz`, and exits
+  cleanly on `SIGTERM`. That volume reports ext4, XFS, or Btrfs
+- A build on main pushes the image to Artifact Registry, tagged with the commit, and a pull request build does not
+- `nitipan --version` in the image prints the commit
+- A moved store behaves in the cluster as it did before
+- On the user's cluster, a node registers through the ingress, and `nitipan broker approve` works through `kubectl exec`
+- On the user's cluster, a lease survives deleting the pod
+- On the user's cluster, a node's stream stays connected through the ingress, or the docs name the timeout to raise
+- On the user's cluster, a store restored from a backup into the claim, with the StatefulSet scaled to zero, opens in
+  the next pod
 
 ## Decision Log
 
@@ -276,6 +313,26 @@ None.
   address. The check now names every hop. It said: "the Kubernetes docs set it to the ingress controller's address
   range".
 - 2026-12-23: Scheduled as NIT-012 M1-M3 in queue.md.
+- 2026-12-23 (run best guess): The checks that need a Cloud Build run or the user's cluster moved to a new M4, and the
+  queue row became `NIT-012 M1-M4`. The run cannot push and nothing Linux runs on the development machine, so it can
+  observe neither. M1's check said "`make ci` and Cloud Build pass, including on a container whose temp directory is an
+  overlay filesystem". M2's checks said "Cloud Build builds the image, and the broker in it runs as a non-root numeric
+  user", "In Cloud Build, the broker starts in the image with its store on a mounted volume, answers `/healthz`, and
+  exits cleanly on `SIGTERM`. That volume reports ext4, XFS, or Btrfs", "A build on main pushes the image to Artifact
+  Registry, tagged with the commit, and a pull request build does not", and "`nitipan --version` in the image prints the
+  commit". M2 now checks what it builds, including what its build config's start test waits for, sends, and prints. M3 lost "A moved store behaves in the cluster as it did before", "On the
+  user's cluster, a node registers through the ingress, and `nitipan broker approve` works through `kubectl exec`", "On
+  the user's cluster, a lease survives deleting the pod", "On the user's cluster, a node's stream stays connected
+  through the ingress, or the docs name the timeout to raise", and "On the user's cluster, a store restored from a
+  backup into the claim, with the StatefulSet scaled to zero, opens in the next pod". The upgrade risk now says M4
+  checks the restore, where it said M3. M3's `trusted_proxies` check dropped its own "Amended 2026-12-21" marker for the
+  milestone's marker. M4's `**Live after:**` line names M3, since its checks read what a Cloud Build run and the
+  user's cluster produce.
+- 2026-12-23 (run best guess, correctness fix): "The Linux volume check allows known local filesystems" says it allows
+  ext4, XFS, and Btrfs and refuses everything else. ext2 and ext3 share ext4's magic number, so the check admits them.
+- 2026-12-23 (run best guess): "A root-owned config file" is read as the file only. A config directory that root owns is
+  still refused.
+- 2026-12-23 (run best guess): `--insecure` logs its warning whenever it is set, with or without a certificate.
 
 ## References
 

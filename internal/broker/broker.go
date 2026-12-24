@@ -128,6 +128,10 @@ type Config struct {
 	// Listen is the broker's listen address, used to check whether cross-user features can be enabled.
 	Listen string
 
+	// Insecure lifts the listen address rules, for a broker behind a component that terminates TLS.
+	// It changes nothing about which listeners cross-user features accept.
+	Insecure bool
+
 	// TLS reports whether the broker serves with TLS.
 	TLS bool
 
@@ -387,6 +391,8 @@ func (b *Broker) beatIfStreaming(ns *nodeState) {
 func (b *Broker) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	// Probes and ingress health checks carry no key, so the route tells them nothing but the status.
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("POST "+wire.PathRegister, b.handleRegister)
 	mux.HandleFunc("GET "+wire.PathStream, b.authed(b.handleStream))
 	mux.HandleFunc("POST "+wire.PathAck, b.authed(b.handleAck))
@@ -1320,20 +1326,32 @@ func (b *Broker) Nodes() []NodeView {
 }
 
 // Serve listens on addr and serves until ctx ends or the store fails. With a certificate and key it
-// serves TLS. Without them it refuses a public or wildcard address.
+// serves TLS. Without them it refuses a public or wildcard address, unless the broker is configured
+// as insecure.
 func (b *Broker) Serve(ctx context.Context, addr, certFile, keyFile string) error {
 	useTLS := certFile != "" || keyFile != ""
 	if useTLS && (certFile == "" || keyFile == "") {
 		return errors.New("cert_file and key_file go together")
 	}
 
-	if err := CheckListen(addr, useTLS); err != nil {
+	if err := CheckListen(addr, useTLS, b.cfg.Insecure); err != nil {
 		return err
 	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", addr, err)
+	}
+
+	if b.cfg.Insecure {
+		exposure := "This broker serves plain HTTP, so without TLS in front of it node credentials cross the network " +
+			"in the clear"
+		if useTLS {
+			exposure = "This broker serves TLS itself, so node credentials stay encrypted"
+		}
+
+		b.cfg.Logger.Warn("running with --insecure, so the listen address rules are off. "+exposure,
+			"listen", addr, "tls", useTLS)
 	}
 
 	return b.serveOn(ctx, ln, certFile, keyFile)

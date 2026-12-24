@@ -191,6 +191,10 @@ flags.
 It reads `~/.config/nitipan/broker.json`. The subcommands run on the broker host only. No node or network path reaches
 them. See [Running the broker](../operations/broker.md) and [Users and access](../operations/users-and-access.md).
 
+`nitipan broker --insecure` lets the broker listen on any address without a certificate, and logs a warning at start.
+Use it only when something in front of the broker terminates TLS, and nothing else can reach the broker's port. See
+"Listen address rules" in [Running the broker](../operations/broker.md).
+
 ```
 nitipan broker pending                         # list unapproved labels, waiting approvals, and admissions
 nitipan broker approve <label> <fingerprint>   # pin the key, bind the label to the broker owner

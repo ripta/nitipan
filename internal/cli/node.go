@@ -54,10 +54,14 @@ func (a *app) brokerCmd() *cobra.Command {
 		Long: `Run the broker that nodes on several machines connect to. launchd runs it. nitipan setup broker
 prints the LaunchAgent. The broker reads ~/.config/nitipan/broker.json.`,
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return a.runBroker()
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			insecure, _ := cmd.Flags().GetBool("insecure")
+			return a.runBroker(insecure)
 		},
 	}
+
+	cmd.Flags().Bool("insecure", false,
+		"listen on any address without TLS, for a broker behind a component that terminates TLS")
 
 	cmd.AddCommand(a.brokerAdminCmds()...)
 
@@ -146,7 +150,7 @@ func (a *app) runNode(codexPath, codexHome string) error {
 	return err
 }
 
-func (a *app) runBroker() error {
+func (a *app) runBroker(insecure bool) error {
 	home, err := a.deps.UserHome()
 	if err != nil {
 		return err
@@ -157,7 +161,7 @@ func (a *app) runBroker() error {
 		return err
 	}
 
-	if err := broker.CheckListen(cfg.Listen, cfg.CertFile != "" || cfg.KeyFile != ""); err != nil {
+	if err := broker.CheckListen(cfg.Listen, cfg.CertFile != "" || cfg.KeyFile != "", insecure); err != nil {
 		return err
 	}
 
@@ -177,7 +181,7 @@ func (a *app) runBroker() error {
 
 	defer store.Close()
 
-	conf, err := brokerConfig(cfg, store, path, slog.New(slog.NewTextHandler(a.deps.Stderr, nil)))
+	conf, err := brokerConfig(cfg, insecure, store, path, slog.New(slog.NewTextHandler(a.deps.Stderr, nil)))
 	if err != nil {
 		return err
 	}
@@ -191,8 +195,8 @@ func (a *app) runBroker() error {
 }
 
 // brokerConfig turns the broker's config file into the broker's own config, over a store opened at
-// storePath. Everything the broker takes from the file passes through here.
-func brokerConfig(cfg config.Broker, store *broker.Store, storePath string,
+// storePath. Everything the broker takes from the file and from its flags passes through here.
+func brokerConfig(cfg config.Broker, insecure bool, store *broker.Store, storePath string,
 	logger *slog.Logger) (broker.Config, error) {
 	proxies, err := cfg.ProxyRanges()
 	if err != nil {
@@ -208,6 +212,7 @@ func brokerConfig(cfg config.Broker, store *broker.Store, storePath string,
 		Listen:      cfg.Listen,
 		TLS:         cfg.CertFile != "" && cfg.KeyFile != "",
 		Logger:      logger,
+		Insecure:    insecure,
 	}
 
 	if o := cfg.OIDC; o != nil {

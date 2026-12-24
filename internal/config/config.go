@@ -17,6 +17,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -25,6 +28,8 @@ const (
 	NodeFile   = "node.json"
 	BrokerFile = "broker.json"
 )
+
+const rootUID = 0
 
 // Major is the config format major this binary reads.
 const Major = 1
@@ -131,11 +136,15 @@ type OIDCConfig struct {
 
 // LoadNode reads the node config under home.
 func LoadNode(home string, uid int) (Node, error) {
+	return loadNode(home, uid, statOwner)
+}
+
+func loadNode(home string, uid int, owner ownerFunc) (Node, error) {
 	var c Node
 
 	path := filepath.Join(Dir(home), NodeFile)
 
-	if err := load(path, uid, &c, c.version); err != nil {
+	if err := load(path, owner, uid, []int{uid}, &c, c.version); err != nil {
 		return Node{}, missingHint(err, path, "node")
 	}
 
@@ -148,11 +157,17 @@ func LoadNode(home string, uid int) (Node, error) {
 
 // LoadBroker reads the broker config under home.
 func LoadBroker(home string, uid int) (Broker, error) {
+	return loadBroker(home, uid, statOwner)
+}
+
+func loadBroker(home string, uid int, owner ownerFunc) (Broker, error) {
 	var c Broker
 
 	path := filepath.Join(Dir(home), BrokerFile)
 
-	if err := load(path, uid, &c, c.version); err != nil {
+	// A secret mounted into a container belongs to root. Root can already read and change anything
+	// the broker can. The directory stays the broker's own.
+	if err := load(path, owner, uid, []int{uid, rootUID}, &c, c.version); err != nil {
 		return Broker{}, missingHint(err, path, "broker")
 	}
 
@@ -179,12 +194,14 @@ func missingHint(err error, path, daemon string) error {
 func (c *Node) version() string   { return c.Version }
 func (c *Broker) version() string { return c.Version }
 
-func load[T any](path string, uid int, into *T, version func() string) error {
-	if err := checkSafe(filepath.Dir(path), uid); err != nil {
+// load decodes the config file at path. Its directory must belong to dirOwner, and the file to one of
+// fileOwners.
+func load[T any](path string, owner ownerFunc, dirOwner int, fileOwners []int, into *T, version func() string) error {
+	if err := checkSafe(filepath.Dir(path), owner, dirOwner); err != nil {
 		return err
 	}
 
-	if err := checkSafe(path, uid); err != nil {
+	if err := checkSafe(path, owner, fileOwners...); err != nil {
 		return err
 	}
 
@@ -206,19 +223,38 @@ func load[T any](path string, uid int, into *T, version func() string) error {
 	return nil
 }
 
-func checkSafe(path string, uid int) error {
+// ownerFunc reads the uid that owns a file. A test substitutes its own, since no test can create a
+// file that root owns.
+type ownerFunc func(path string, info fs.FileInfo) (int, error)
+
+func statOwner(path string, info fs.FileInfo) (int, error) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("checking the owner of %s: no ownership information on this platform", path)
+	}
+
+	return int(st.Uid), nil
+}
+
+// checkSafe refuses a path that none of owners owns, or that its group or others can write.
+func checkSafe(path string, owner ownerFunc, owners ...int) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("checking %s: %w", path, err)
 	}
 
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("checking the owner of %s: no ownership information on this platform", path)
+	uid, err := owner(path, info)
+	if err != nil {
+		return err
 	}
 
-	if int(st.Uid) != uid {
-		return fmt.Errorf("%s is owned by user %d, not %d: %w", path, st.Uid, uid, ErrUnsafe)
+	if !slices.Contains(owners, uid) {
+		want := make([]string, len(owners))
+		for i, o := range owners {
+			want[i] = strconv.Itoa(o)
+		}
+
+		return fmt.Errorf("%s is owned by user %d, not %s: %w", path, uid, strings.Join(want, " or "), ErrUnsafe)
 	}
 
 	if info.Mode().Perm()&0o022 != 0 {
