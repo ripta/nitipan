@@ -8,12 +8,16 @@ is observed.
 
 ## Summary
 
-The run is in progress. M1 has landed: the broker's store volume check works on Linux, the broker accepts a config
+The run is done. M1 to M3 of NIT-012 are built and committed, and nothing was pushed. M1 has landed: the broker's store volume check works on Linux, the broker accepts a config
 file that root owns, `nitipan broker --insecure` lets it listen on a public or wildcard address without TLS, and
 `GET /healthz` answers 200 without a key. M2 has landed: a Dockerfile, and a `cloudbuild.yaml` that runs `make ci`,
 builds the image, start-tests it, and pushes it from the main trigger only. M3 has landed: a Kustomize base, a
 Kubernetes guide at `docs/operations/kubernetes.md`, and fixes to the docs that said the broker runs only under
-launchd. The row review found no code defect, and its doc fixes have landed.
+launchd. The row review and the final review found no code defect, and their doc fixes have landed.
+
+The final review found that the docs sent the owner to `broker approve` after a `forget`, for any machine. On a
+coworker's machine that takes it over and loses their mail and delegations. The docs are fixed. The broker's own
+messages still say it, and that is filed as a bug. See "Final review".
 
 M4, the live checks, has not started. It needs a push, a Cloud Build run, and a cluster, and only the user has those.
 So the queue row stays open, and the proposal stays `accepted`.
@@ -376,13 +380,13 @@ A fresh reviewer read all six commits, and made the ADR review. No ADR conflicts
 
 | Finding | Disposition |
 |---------|-------------|
-| The guide's key-replacement steps offered `broker approve` for any machine. For a coworker's machine that binds it to the owner, bounces its mail, and drops its delegations | Fixed in the guide and in five older passages that said the same |
+| The guide's key-replacement steps offered `broker approve` for any machine. For a coworker's machine that binds it to the owner, bounces its mail, and drops its delegations | Fixed in the guide and in four older passages that said the same |
 | The moved-store check came after the step that starts the broker | Fixed: the check reads the backup file before the restore |
 | `docs/getting-started/coworkers.md` gave sign-in and callback URLs with `:8443` | Fixed, and also in `docs/operations/nodes.md` and `docs/operations/broker.md` |
 | M3's As built did not link the two bugs the base widens | Fixed |
 | `TestStartTestMatchesBase` compared two fields | Fixed: it compares the whole config. Red with a `trusted_proxies` key added to the base |
 | The cross-user listener bug's fix options include refusing to start, against the user's 2026-12-21 decision | Fixed: its dated note quotes the decision |
-| One body line of the M1 commit message is 73 columns | Left: a reword would rewrite four later commits on the user's branch |
+| One body line of the M1 commit message is 73 columns | Left: a reword would rewrite every later commit on the user's branch |
 
 ### Bug found
 
@@ -391,10 +395,22 @@ A fresh reviewer read all six commits, and made the ADR review. No ADR conflicts
 message fix has one answer. Whether `approve` should guard the takeover is a design call, so the bug is filed and
 not fixed.
 
+A second bug is filed from M2's review: `spec/bugs/20261223-lint-wrapper-cache-follows-the-working-directory.md`,
+open. `bin/golangci-lint` keeps its cache relative to the working directory. It predates this run.
+
 ### Checks
 
 - `make ci`: pass on the final tree. Scope: the full suite.
 - `proposals.py check` and `freeze`: both `[]`.
+- The reach check was skipped for the row review's fixes and for these. Both rounds ran the full suite, so no reach
+  could widen the scope.
+
+### Not reviewed
+
+No reviewer read the final review's own fix commit. The coordinator read its hunks in `docs/operations/kubernetes.md`,
+`docs/operations/users-and-access.md`, and `docs/getting-started/coworkers.md`. The restore steps set the backup
+variable before the check uses it, and the key-replacement steps name `nitipan node pair`. The row review's fix commit
+went unreviewed the same way until the final review, which found the `approve` step in it.
 
 ### For the user
 
