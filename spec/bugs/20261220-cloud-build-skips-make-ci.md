@@ -27,5 +27,9 @@ Make the Cloud Build step run `make ci`, and drop the stale header line. The ste
 need: the `bin/` tool wrappers must be able to download golangci-lint there, and `-race` needs cgo and a C compiler.
 Confirm one run on Cloud Build before closing.
 
-NIT-012 M2 adds an image build to the same file. Its M1 check that "`make ci` and Cloud Build pass" assumes the two are
-the same run.
+NIT-012 M2 adds an image build to the same file. NIT-012 M4's check that "Cloud Build passes" assumes that Cloud Build
+runs `make ci`.
+
+As of 2026-12-23, `cloudbuild.yaml` runs `make ci` in `golang:1.27-trixie`, as root, and the stale header lines are gone. Five
+`internal/cli` tests skip there, since root ignores file and directory modes. No build has run it yet. The confirming run
+is NIT-012 M4's "Cloud Build passes".

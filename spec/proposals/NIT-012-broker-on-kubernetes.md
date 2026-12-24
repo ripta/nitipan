@@ -199,7 +199,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M2: Container image
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 Amended 2026-12-23; see Decision Log.
 
@@ -209,6 +209,28 @@ Amended 2026-12-23; see Decision Log.
 - The build config's start test waits for `/healthz`, sends `SIGTERM` and expects a clean exit, and prints the mounted
   volume's filesystem type
 - The build config passes the plugin's `validate-cloudbuild.py`
+
+**As built:**
+
+- No image was built and no build ran. The Dockerfile has never been read by Docker. The build config is validated, and
+  its shell scripts are only syntax-checked and run against a stand-in for the Docker client.
+- `make ci` would have failed on Linux at its lint step, on a conversion that only macOS needs. That is fixed, and
+  `make ci` now lints the Linux build too.
+- Before the first build on main, the user creates a private Docker repository in Artifact Registry, with the name and
+  location that the build config's substitutions default to, and gives the main trigger's account the writer role on it.
+  A push does not create a repository, so that build would pass every test and then fail to push. This is where "The
+  image repository is never public" takes effect.
+- The image's user and group are 10001. See Decision Log.
+- Only the `nitipan-main` trigger pushes, and the push records no digest in the build result. See Decision Log.
+- The build config runs only from a trigger. See Decision Log.
+- M4's first build is the first test of each of these:
+  - a worker is fast enough for `internal/cli` to fit `go test`'s 10-minute package limit, and for the whole build to fit
+    its timeout
+  - `make ci` passes on Linux, as root. The tests have never run there
+  - a Docker volume on a worker is on ext4, XFS, or Btrfs
+  - `docker cp` leaves the config owned by root. The start test fails the build otherwise
+  - `$_PR_NUMBER` is empty on a `nitipan-main` build
+  - the `curl` builder image takes the probe's flags and reaches the broker over its network
 
 ### M3: Kustomize base and docs
 
@@ -333,6 +355,19 @@ The checks that need a Cloud Build run or the user's cluster.
 - 2026-12-23 (run best guess): "A root-owned config file" is read as the file only. A config directory that root owns is
   still refused.
 - 2026-12-23 (run best guess): `--insecure` logs its warning whenever it is set, with or without a certificate.
+- 2026-12-23 (run best guess): The image's user and group are both 10001. No document names a number.
+- 2026-12-23 (run best guess): The Artifact Registry repository is `nitipan` in `us-central1`, the triggers' region. Both
+  are substitutions that a trigger can override. The image is tagged with the full commit SHA.
+- 2026-12-23 (run best guess): The build pushes in a step of its own, since an `images:` block would push from every
+  build. The build result then records no digest.
+- 2026-12-23 (run best guess): The push runs only when the branch is `main`, there is no pull request number, and the
+  trigger is `nitipan-main`. A pull request build's branch can be `main`, and whether this kind of trigger sets the pull
+  request number is unconfirmed. Renaming the main trigger stops the push.
+- 2026-12-23 (run best guess): `make ci` runs as root, as the build image comes. Five `internal/cli` tests skip there.
+- 2026-12-23 (run best guess): The build timeout is 1800s, with no build history to measure. `make ci` takes 224 s at the
+  median on the development machine, and the build also compiles the lint tool and the image. Recompute it after the first successful build.
+- 2026-12-23 (run best guess): The build config is written for triggers only. A build submitted by hand has no commit SHA
+  to tag the image with, and has no pull request number.
 
 ## References
 

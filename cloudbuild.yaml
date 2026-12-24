@@ -1,20 +1,100 @@
 # GCB CI for nitipan. Triggers nitipan-pr and nitipan-main, us-central1.
 #
-# - Commands are inline because the repo has no Makefile yet. Move them to `make ci` once it does.
-# - `go vet` exits 1 when a module has no packages, so the step passes until the first one lands.
+# - Push is a step and not an `images:` block, which would push from pull request builds too.
+# - Push checks the trigger's name as well as the branch, so that under this file as committed only
+#   nitipan-main pushes. A pull request build runs its own copy of the file.
+
+substitutions:
+  _AR_LOCATION: us-central1
+  _AR_REPOSITORY: nitipan
 
 steps:
   - id: CI
     name: 'golang:1.27-trixie'
+    entrypoint: 'make'
+    args: ['ci']
+
+  - id: Build
+    name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - '${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA'
+      - '--build-arg'
+      - 'VERSION=$COMMIT_SHA'
+      - '--label'
+      - 'org.opencontainers.image.source=https://github.com/space-armada/nitipan'
+      - '--label'
+      - 'org.opencontainers.image.revision=$COMMIT_SHA'
+      - '--label'
+      - 'net.r8y.build.id=$BUILD_ID'
+      - '--label'
+      - 'net.r8y.build.trigger=$TRIGGER_NAME'
+      - '-f'
+      - 'Dockerfile'
+      - '.'
+
+  - id: Check-Image
+    name: 'gcr.io/cloud-builders/docker'
+    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA']
     entrypoint: 'bash'
     args:
       - '-c'
       - |
-        set -e
-        if [[ -z "$$(go list ./...)" ]]; then
-          exit 0
-        fi
-        go vet ./...
-        go test ./...
+        set -euo pipefail
+        version=$$(docker run --rm "$$IMAGE" --version)
+        echo "$$version"
+        [[ "$$version" == *"$COMMIT_SHA"* ]]
+        user=$$(docker image inspect --format '{{.Config.User}}' "$$IMAGE")
+        echo "image user: $$user"
+        [[ "$$user" =~ ^[1-9][0-9]*:[1-9][0-9]*$$ ]]
+        docker run --rm --entrypoint getent "$$IMAGE" passwd "$${user%:*}"
 
-timeout: 600s
+  - id: Start-Test
+    name: 'gcr.io/cloud-builders/docker'
+    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA']
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -euo pipefail
+        user=$$(docker image inspect --format '{{.Config.User}}' "$$IMAGE")
+        docker volume create data
+        # A new volume belongs to root. Group ownership and setgid stand in for a pod's fsGroup.
+        docker run --rm -u 0 -v data:/data --entrypoint sh "$$IMAGE" -c \
+          'stat -f -c "volume filesystem type: %T" /data && chgrp "$$1" /data && chmod 2770 /data' sh "$${user#*:}"
+        echo '{"version": "1.0", "listen": "0.0.0.0:8443", "store": "/data/nitipan/broker.json"}' >/tmp/broker.json
+        chmod 0644 /tmp/broker.json
+        docker create --name broker -v data:/data "$$IMAGE" broker --insecure
+        trap 'docker logs broker' EXIT
+        # The config must land owned by root, as a mounted Secret does.
+        docker cp /tmp/broker.json broker:/home/nitipan/.config/nitipan/broker.json
+        docker cp broker:/home/nitipan/.config/nitipan/broker.json - | tar --numeric-owner -tvf - | grep ' 0/0 '
+        docker start broker
+        healthy=
+        for _ in {1..30}; do
+          if docker run --rm --network container:broker gcr.io/cloud-builders/curl \
+            -fsS http://127.0.0.1:8443/healthz; then healthy=yes && break; fi
+          sleep 1
+        done
+        [[ -n "$$healthy" ]]
+        docker stop broker
+        status=$$(docker wait broker)
+        echo "broker exit status after SIGTERM: $$status"
+        [[ "$$status" == 0 ]]
+
+  - id: Push
+    name: 'gcr.io/cloud-builders/docker'
+    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA', 'BRANCH=$BRANCH_NAME']
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -euo pipefail
+        if [[ "$$BRANCH" == main && -z "$_PR_NUMBER" && "$TRIGGER_NAME" == nitipan-main ]]; then
+          docker push "$$IMAGE"
+        else
+          echo "not a nitipan-main build of main, so nothing is pushed"
+        fi
+
+timeout: 1800s
