@@ -224,7 +224,7 @@ func (b *Broker) bindInto(d *Data, s *gstate, label string, user UserRecord, has
 	var senders []string
 
 	if previous != "" && previous != user.ID {
-		senders = b.bounceHeldMailInto(d, label, now)
+		senders = b.bounceHeldMailInto(d, label, wire.ReasonRebound, now)
 
 		for _, delegations := range d.Delegations {
 			delete(delegations, label)
@@ -282,9 +282,35 @@ func moveLeasesToBoundUser(s *gstate, d *Data, label, userLabel string) {
 	}
 }
 
+// heldMail lists the messages the broker holds for a label that have neither been read nor bounced.
+func heldMail(d *Data, label string) []MailRecord {
+	var out []MailRecord
+
+	for _, m := range d.Mail {
+		if m.ToLabel == label && m.Kind == wire.EventMail && !m.Bounced && m.Stage != wire.StageRead {
+			out = append(out, m)
+		}
+	}
+
+	return out
+}
+
+// waitingBounces counts the bounces queued for a label.
+func waitingBounces(d *Data, label string) int {
+	count := 0
+
+	for _, m := range d.Mail {
+		if m.ToLabel == label && m.Kind == wire.EventBounce {
+			count++
+		}
+	}
+
+	return count
+}
+
 // bounceHeldMailInto bounces every message the broker holds for a label that is bound to a different
-// user, and drops every bounce waiting for it, so the new user receives none of the old user's mail. It
-// runs inside a commit and returns the sender labels to wake.
+// user or deleted, and drops every bounce waiting for it, so whoever has the label next receives none of
+// the old mail. It runs inside a commit and returns the sender labels to wake.
 //
 // Queued mail bounces with its body, whether or not the broker sent it, since the broker still holds the
 // body. A message stored on the old machine and never read bounces without one. Forget has already
@@ -292,19 +318,11 @@ func moveLeasesToBoundUser(s *gstate, d *Data, label, userLabel string) {
 //
 // Mail one of the label's own sessions sent to another bounces back to the label. That bounce is the old
 // user's too, so the last pass drops it with the rest.
-func (b *Broker) bounceHeldMailInto(d *Data, label string, now time.Time) []string {
-	var held []MailRecord
-
-	for _, m := range d.Mail {
-		if m.ToLabel == label && m.Kind == wire.EventMail && !m.Bounced && m.Stage != wire.StageRead {
-			held = append(held, m)
-		}
-	}
-
+func (b *Broker) bounceHeldMailInto(d *Data, label, reason string, now time.Time) []string {
 	var senders []string
 
-	for _, m := range held {
-		b.bounceInto(d, m, wire.ReasonRebound, m.Stage == wire.StageQueued, now)
+	for _, m := range heldMail(d, label) {
+		b.bounceInto(d, m, reason, m.Stage == wire.StageQueued, now)
 
 		if m.FromLabel != label {
 			senders = append(senders, m.FromLabel)
@@ -575,6 +593,12 @@ func (b *Broker) GrantDelegation(issuer, sub, label string, now time.Time) (User
 	user, err := b.admittedLocked(issuer, sub)
 	if err != nil {
 		return UserRecord{}, err
+	}
+
+	// A delegation outlives a registration, so one granted to a label the broker does not know would pass to
+	// whatever registers under it next. A deleted label is such a label until its machine comes back.
+	if !knownLabel(b.store.Data(), label) {
+		return UserRecord{}, fmt.Errorf("label %q: %w. Run the node on that machine, then grant again", label, ErrUnknownLabel)
 	}
 
 	err = b.commit(func(d *Data) error {

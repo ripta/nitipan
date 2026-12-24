@@ -163,8 +163,12 @@ type MachineRef struct {
 
 // TombstoneRecord is the machine of a deleted label.
 type TombstoneRecord struct {
-	MachineID string    `json:"machine_id"`
-	UID       int       `json:"uid"`
+	MachineID string `json:"machine_id"`
+	UID       int    `json:"uid"`
+
+	// Derivation names the label derivation that produced the label, as its row did.
+	Derivation int `json:"derivation,omitempty"`
+
 	DeletedAt time.Time `json:"deleted_at"`
 }
 

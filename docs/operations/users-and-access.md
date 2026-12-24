@@ -133,6 +133,39 @@ to run once the new key arrives.
 Use it after a machine is wiped or reinstalled, after its key may have leaked, or to clear a label that blocks
 cross-user features. Then follow "Reinstalling a machine" in [Running nodes](nodes.md).
 
+For a machine that is gone for good, delete the label next.
+
+### delete
+
+```sh
+nitipan broker delete <label>
+```
+
+Removes a forgotten label for good. It cannot be undone. The command refuses a label that is not forgotten, so run
+`forget` first.
+
+In one store write it:
+
+- bounces the mail waiting for the label to its senders, with the reason
+  `the recipient's machine was deleted from the broker`
+- ends the label's leases, live and lapsed, with no end fact
+- drops every delegation to the label
+- removes its sessions, binding, pairing code, node record, and pin, and closes its event stream
+- discards an approval that waits for that machine
+
+Mail the label sent is still delivered. When such a message later fails, no bounce is queued for the label. The command
+prints each lease it ended, how many messages bounced, how many waiting bounces and delegations it removed, and each
+awaited approval it discarded.
+
+The broker keeps the machine ID and uid of a deleted label, so no other machine can take the label. The same machine may
+register again. It is then a new, unapproved label with no binding and no delegation. A delegation cannot be granted to
+the label before it registers.
+
+To let a different machine have the label, run `delete` again while the label is deleted and its machine has not
+registered again. It removes what was kept. Do this only when you are sure the old machine is gone.
+
+The command needs a broker as new as the command. An older one answers that it does not know the command.
+
 ### confirm-upgrade
 
 ```sh
@@ -209,6 +242,7 @@ Each ended lease's holder gets a notice from its node. An ended lease is never r
 it forgot, the leases it ended, and how many admissions, delegations, and mail grants it removed.
 
 The command refuses the broker owner's own user ID. Use `broker forget <label>` to unpin one of the owner's machines.
+The labels it forgot stay on the broker. Run `broker delete <label>` for each machine that will not come back.
 
 ### cross-user
 

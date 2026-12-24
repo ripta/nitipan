@@ -473,6 +473,7 @@ var staleHandlerTests = []staleHandlerTest{
 	{Name: "mail send", Run: (*Broker).handleMailSend, Body: wire.MailSend{Version: wire.Current}},
 	{Name: "mail ack", Run: (*Broker).handleMailAck, Body: wire.MailAck{Version: wire.Current}},
 	{Name: "mail report", Run: (*Broker).handleMailReport, Body: wire.MailReport{Version: wire.Current, Complete: true}},
+	{Name: "mail status", Run: (*Broker).handleMailStatus, Body: wire.MailStatusRequest{Version: wire.Current, ID: mailIDs[0]}},
 }
 
 // TestAHandlerWritesNothingForANodeRemovedAfterItsKeyWasChecked catches a handler that trusts the key
@@ -491,6 +492,14 @@ func TestAHandlerWritesNothingForANodeRemovedAfterItsKeyWasChecked(t *testing.T)
 			h.b.mu.Lock()
 			clear(h.b.nodes)
 			h.b.mu.Unlock()
+
+			// A message whose sender was detached names no label, as a node with no record does.
+			h.edit(func(d *Data) {
+				d.Mail[mailIDs[0]] = MailRecord{
+					ID: mailIDs[0], Kind: wire.EventMail, ToLabel: "elsewhere", Stage: wire.StageQueued,
+					StageAt: h.wall.Now(), EnqueuedAt: h.wall.Now(),
+				}
+			})
 
 			before := h.writes()
 

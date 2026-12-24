@@ -242,8 +242,8 @@ func (b *Broker) checkRecipientLocked(req wire.MailSend) (status int, code, msg 
 		return http.StatusBadRequest, wire.CodeBadRequest, fmt.Sprintf("%q is not a <mail name>@<label> address", req.To)
 	}
 
-	if _, ok := b.store.Data().Labels[label]; !ok {
-		return http.StatusNotFound, wire.CodeNoSuchSession, fmt.Sprintf("no such session: the broker has never seen the machine label %q", label)
+	if !knownLabel(b.store.Data(), label) {
+		return http.StatusNotFound, wire.CodeNoSuchSession, fmt.Sprintf("no such session: the broker does not know the machine label %q", label)
 	}
 
 	if _, ok := b.resolveRecipientLocked(label, name); !ok {
@@ -866,6 +866,12 @@ func (b *Broker) handleMailStatus(w http.ResponseWriter, r *http.Request, key No
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// A node removed after authed has no label, and would match every message that was detached from its
+	// sender.
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
 
 	label := b.store.Data().Nodes[key.String()].Label
 

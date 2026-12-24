@@ -12,10 +12,15 @@ The run is in progress. M1 has landed: unapproved labels are capped at 500 and e
 can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
 source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
 again. M3 has landed: claims and stored results have size limits, and a machine nobody approved is held to counts, a
-byte budget, and a write rate. M4 and M5 remain.
+byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 remains.
 
 These guesses need the user's review first:
 
+- `nitipan broker delete` on a label that has only a minimal row or a tombstone clears it, as the user decided. That
+  releases a label that once held authority, which ADR-05's carve-out C1 does not allow. The proposal records it as a
+  deviation with no carve-out. The user can keep the deviation or amend C1. See "M4" below.
+- A delegation to a label the broker does not know is refused. A label the broker never saw was accepted before. See
+  "M4" below.
 - A machine nobody approved gets about 183 small claim-and-release pairs in 7 days, about 26 a day. The 256 KiB byte
   budget sets that. Approving the machine lifts it. See "M3" below.
 - A whole claim is limited to 32 KiB, for approved nodes too. A claim of about 320 submodules or 270 paths is refused.
@@ -36,8 +41,8 @@ Base commit for the run and for the row: the snip commit that follows "spec: sch
 | NIT-011 M1 | DONE |
 | NIT-011 M2 | DONE |
 | NIT-011 M3 | DONE |
-| NIT-011 M4 | IN PROGRESS |
-| NIT-011 M5 | QUEUED |
+| NIT-011 M4 | DONE |
+| NIT-011 M5 | IN PROGRESS |
 
 No row is held or blocked. The run is serial, with no row branch and no worktree. The specs live in the code repo, so
 every code commit is also a specs commit. The run has no pins.
@@ -362,6 +367,92 @@ A plan for M4 was drafted while M3 was in review. It found these, which M4 recor
   Delete discards it and prints it.
 - Refusing a delegation to a label with no full row also refuses a label the broker never saw, which NIT-006 allows.
 
+## M4: Delete a forgotten label
+
+Commit: "broker: delete a forgotten label". It carries the code, the docs, the edits to four proposals, and this
+report.
+
+What landed:
+
+- `nitipan broker delete <label>`, on the admin socket only. One store write detaches the mail the label sent, bounces
+  the mail held for it with a reason of its own, and removes its leases, sessions, binding, pairing code, node record,
+  pin, delegations, and stored results. It leaves a minimal row and a tombstone, so only the same machine can take the
+  label back.
+- A label that is not forgotten is refused, and the error names `nitipan broker forget`. A label that has only a
+  minimal row or a tombstone is cleared, after the same full removal.
+- Address validation, `approve`, `forget`, `pending`, mail send, and delegation treat a minimal row or a tombstone as
+  a label the broker does not know.
+- Delete discards an approval by fingerprint tied to the label's machine, and prints it.
+- The tombstone records the label's derivation version.
+- NIT-004, NIT-006, and NIT-007 carry "Superseded in part by NIT-011" markers, each with a Decision Log entry.
+
+Checks: `make fmt` and `make ci` exit 0 after the review fixes, with 0 lint issues. `proposals.py check` and
+`proposals.py freeze` print `[]`. The scope was the full suite, and nothing widened. The reach check found a reach,
+which the full suite already covers.
+
+The `cg` runner stopped working during the fix round, because its executable changed on disk. The implementer ran the
+checks through the shell, outside the sandbox, which blocks the Go build cache and local ports.
+
+Package times under the race detector, from one `make ci` on 2026-12-24: `internal/broker` 53 s, `internal/node` 40 s,
+`internal/cli` 227 s. No CLI test function was added. The CLI package is now 73 s under its 300 s target.
+
+Bugs found:
+
+- Fixed, in the milestone commit: the mail status handler did not recheck that the node was still registered. A node
+  removed mid-request has an empty label, which would match a detached message. It becomes reachable only with the
+  detach.
+
+Unowned failures: none.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| The ADR deviation line cited C1, then said C1 excludes the case | CONFIRMED, ADR check | Fixed. It now reads "ADR-05 P2, no carve-out", with the user's reason, and says the release is general |
+| After a rollback, the same machine registers, and expiry then frees the label with no tombstone | PLAUSIBLE, traced and confirmed with a temporary test | No code change. The broker cannot tell that row apart. Recorded as a second ADR deviation, and the docs say so |
+| The rollback table overstated what the minimal row keeps | CONFIRMED | Fixed |
+| No test showed that a clear runs the whole removal | CONFIRMED | Fixed. `TestAClearRemovesWhatAnOlderBrokerCouldAdd` fails without it |
+| A doc comment on the unknown-label error was false | comment | Fixed |
+| The delegation log entry lacked the `addition` tag | proposal | Fixed |
+| An inline struct in a test | style | Fixed |
+| Errors said the broker "has never seen" a deleted label | note | Fixed. They say "does not know" |
+| The CLI flow checks only empty counts | note | Left. The flow has no lease, mail, or delegation at that step. The broker test covers the answer |
+| The tombstone stated no derivation version | ADVISORY, ADR-05 P5 | Fixed. One optional field |
+
+The order of detach and bounce is not guarded by a test. No reachable state differs with the order.
+
+Best guesses made in M4:
+
+- **A delete of a label that has only a minimal row or a tombstone clears it.** Rests on the user's decision
+  "Deleting a forgotten label", built as written. It deviates from ADR-05 P2 with no carve-out. If the user amends
+  C1, the deviation line goes. If the user keeps C1, the clear needs a narrower rule.
+- **A delegation to any label the broker does not know is refused.** Rests on the approved plan. No documented flow
+  delegates before the node runs. If wrong, the rule narrows to a minimal row or a tombstone.
+- The minimal row keeps the derivation and leaves its other fields empty. The record always writes them.
+- "Ends its leases" removes the lease rows with no end fact. The node gets `not_found` at its next accepted renewal
+  and tells the holder.
+- A full row beside a tombstone is a label in use. Delete refuses it until it is forgotten.
+- Untied approvals by fingerprint and machine admissions stay.
+- Read and bounced mail to the label stays for its usual retention.
+- The printed bounce count includes a message the label sent to itself.
+
+Not checked end to end: the node's notice after a delete of a label that registered again and held a live lease. The
+reviewer traced it and found it is not silent. An existing node test covers the notice on `not_found`.
+
+ADR candidates: none. Letting the owner release a reserved name would be an amendment to ADR-05, not a new ADR.
+
+## Lookahead for M5
+
+A plan for M5 was drafted while M4 was in review. It found these, which M5 records as it builds:
+
+- "Oldest" at the pending-admission cap means the earliest first sign-in, since a repeat sign-in stores nothing. The
+  30 days count from the first sign-in too.
+- Each new person writes the store once. More identities than the cap, signing in in turn, write every time. No
+  decision limits the sign-in callback.
+- The store still grows by one plain-HTTP mark per key, by the user's decision. The end-to-end test asserts the bound
+  on everything else.
+- The unfinished sign-in map's expiry runs on a real ticker. The plan moves it to the injected clock.
+
 ## Status
 
-Changed: M1 to M3 are built, reviewed, and committed. Open: M4, M5, the row review, and the final review.
+Changed: M1 to M4 are built, reviewed, and committed. Open: M5, the row review, and the final review.

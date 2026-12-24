@@ -767,6 +767,18 @@ func TestTheApprovalCommandsReachTheBrokerOnlyThroughItsAdminSocket(t *testing.T
 	setupBroker := mw.m2.w.run(mw.c2, "setup", "broker")
 	wantContains(t, "stdout", setupBroker.Stdout, "agent session may run as that OS user")
 
+	// A label is deleted only once it is forgotten.
+	kept := run("broker", "delete", label)
+	wantStatus(t, kept, exitcode.Error)
+	wantContains(t, "stderr", kept.Stderr, "only a forgotten label can be deleted", "nitipan broker forget "+label)
+
+	wantStatus(t, run("broker", "forget", label), exitcode.OK)
+
+	deleted := run("broker", "delete", label)
+	wantStatus(t, deleted, exitcode.OK)
+	wantContains(t, "stdout", deleted.Stdout, "deleted "+label, "ended leases: none", "removed 0 delegations",
+		"discarded awaited approvals: none")
+
 	// No handoff kind carries an approval, since the handoff directory is writable from a sandbox.
 	p, err := handoff.ReadPresence(mw.m1.w.state)
 	if err != nil {
@@ -775,7 +787,7 @@ func TestTheApprovalCommandsReachTheBrokerOnlyThroughItsAdminSocket(t *testing.T
 
 	for _, k := range p.Kinds {
 		if strings.Contains(k, "approve") || strings.Contains(k, "forget") || strings.Contains(k, "pending") ||
-			strings.Contains(k, "admit") || strings.Contains(k, "withdraw") {
+			strings.Contains(k, "admit") || strings.Contains(k, "withdraw") || strings.Contains(k, "delete") {
 			t.Errorf("the node serves the handoff kind %q", k)
 		}
 	}

@@ -427,13 +427,17 @@ func (b *Broker) handleGrantSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := b.GrantDelegation(claims.Issuer, claims.Subject, label, b.cfg.Now())
-	if errors.Is(err, ErrNotAdmitted) {
+
+	switch {
+	case errors.Is(err, ErrNotAdmitted):
 		http.Error(w, "User not admitted", http.StatusForbidden)
 
 		return
-	}
+	case errors.Is(err, ErrUnknownLabel):
+		http.Error(w, err.Error(), http.StatusNotFound)
 
-	if err != nil {
+		return
+	case err != nil:
 		http.Error(w, fmt.Sprintf("Failed to grant delegation: %v", err), http.StatusInternalServerError)
 
 		return

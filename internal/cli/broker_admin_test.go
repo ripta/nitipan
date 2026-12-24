@@ -20,6 +20,7 @@ var olderBrokerTests = []olderBrokerTest{
 	{Name: "approve with no label", Args: []string{"broker", "approve", "aaaa-bbbb-cccc-dddd"}},
 	{Name: "admit-machine", Args: []string{"broker", "admit-machine", "aaaa-bbbb-cccc-dddd"}},
 	{Name: "withdraw", Args: []string{"broker", "withdraw", "aaaa-bbbb-cccc-dddd"}},
+	{Name: "delete", Args: []string{"broker", "delete", "some-machine-label"}},
 }
 
 // TestANewCommandTellsTheOwnerToRestartAnOlderBroker catches a CLI that prints an empty refusal when the

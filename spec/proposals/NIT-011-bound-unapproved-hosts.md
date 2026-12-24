@@ -15,7 +15,8 @@
 - NIT-004 — "Unapproved labels are capped and expire" and "Deleting a forgotten label" remove rows from the seen-label
   table, which NIT-004 only ever adds to. An address whose label was removed then fails with NIT-004's unknown-label error
 - NIT-006 — "Deleting a forgotten label" drops the record of the label's last bound user, which NIT-006 uses to notice a
-  new user. "Admission past the cap" keeps its pairing flow working while the cap is full
+  new user. It also drops the delegations that NIT-006 keeps on a forgotten label, and a delegation is then granted only
+  to a label the broker knows. "Admission past the cap" keeps its pairing flow working while the cap is full
 - NIT-007 — "Unapproved labels are capped and expire" lets the owner approve a fingerprint before the broker has seen
   its label. "Deleting a forgotten label" bounces mail that a forget keeps for the next approved key
 - NIT-012 — its ingress gives every node one source address, unless the broker config names the ingress in
@@ -25,6 +26,14 @@
 
 - ADR-05 P2 and P5 under C1: expiry and eviction remove an unapproved label's row with no tombstone. An unapproved label never
   held authority, so the carve-out releases it. See "A deleted label leaves a tombstone"
+- ADR-05 P2, no carve-out: a second delete removes the minimal row and tombstone of a deleted label. The user decided
+  this because it "lets the owner clear one that holds a squatter's machine ID". The release is general. The code
+  releases any deleted label, one whose machine held authority included, and another machine may then take it. The docs
+  and the collision error offer it as the way to free a label. See "Deleting a forgotten label"
+- ADR-05 P2, no carve-out: a rollback to an older broker drops the tombstone. Once the same machine registers there over
+  the minimal row, nothing marks the label as deleted. The newer broker then expires or evicts it, though it held
+  authority before the delete, and another machine can take it. This breaks the first entry's "An unapproved label never
+  held authority" for such a label. The user's decision keeps the protection "until the same machine registers again"
 
 ## Summary
 
@@ -544,7 +553,8 @@ None.
   graphics card. Once an unapproved label expires or is evicted, a host can take it, and lease addresses that named it
   resolve to that host. The real machine then gets a visible conflict. Accepted by the user: the label held no authority,
   ADR-05's carve-out releases it, the new label is unapproved too, and the owner recovers with a forget and a delete. A
-  deleted label is covered by its tombstone.
+  deleted label is covered by its tombstone, until a second delete clears it or a rollback drops it. See "ADR
+  Deviations". Amended 2026-12-23; see Decision Log.
 - **A rollback drops tombstones** — likelihood: low, impact: low.
   A broker rolled back to an older version drops the tombstone field on its next write. Mitigation: a delete also keeps
   a minimal row, which an older broker honors as a collision until the same machine registers again.
@@ -725,7 +735,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M4: Delete a forgotten label
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Deleting a label that is not forgotten is refused, and the error says to forget it first. A label with only a minimal
   row or a tombstone is the exception, and deleting it removes them
@@ -743,6 +753,25 @@ Amended 2026-12-23; see Decision Log.
   machine registering again and that label later expiring
 - After a delete, no lease, end fact, or lapsed lease names the label
 - NIT-004 and NIT-007 carry "Superseded in part by NIT-011; see Decision Log" markers and their log entries
+
+**As built:**
+
+- The command is `nitipan broker delete <label>`, on an admin route of its own, so an older broker answers that it does
+  not know it
+- A label that is not forgotten is refused with status 400. A label the broker does not hold is 404
+- The minimal row and the tombstone are written for a delete of a forgotten label. A delete of a label that only one of
+  them holds removes both, and says another machine may take it
+- A minimal row or a tombstone reads as an unknown label to address validation, `pending`, `approve`, and `forget`
+- Leases end with no end fact. Mail already read or bounced stays for its usual retention
+- A held message bounces with "the recipient's machine was deleted from the broker"
+- A grant of a delegation to an unknown label is refused, and the sign-in page answers 404 with the reason
+- The refusal of a colliding registration against a deleted label names `nitipan broker delete <label>`
+- A tombstone records the label derivation version
+- The unknown-label errors say the broker does not know the label, which is true of a deleted one too
+- Found and fixed: a mail status request from a node removed during the request could answer for a message that names no
+  sender
+- NIT-006 carries the marker too
+- Measured under the race detector: the broker tests take 53 s, the node tests 40 s, and the CLI tests 227 s
 
 ### M5: Bound the sign-in page
 
@@ -998,12 +1027,39 @@ Amended 2026-12-23; see Decision Log.
 - 2026-12-23 (run best guess): A release that ends nothing is answered without a stored result past a count or the budget.
   A node whose release was refused would ask again on every pass. "What an unapproved node can store" says such a release
   stays limited, and the rate still limits it. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): "Deleting a forgotten label" clears a label that has only a minimal row or a tombstone,
+  as the user decided. ADR-05 C1 keeps an identity reserved once it held authority, and a deleted label may have held
+  it, through an approval or a delegation. No carve-out covers the clear. "ADR Deviations" gained an entry for it. The clear runs the whole removal, so the next machine inherits
+  nothing. A label that was deleted and then registered again is a label in use, and is refused until it is forgotten.
+  The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): That decision says the minimal row "holds only the machine ID and uid". A label record
+  always writes its other fields too. The row keeps the label derivation beside the machine ID and uid, and leaves the
+  rest empty. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): "Ends its leases" removes the lease rows and records no end fact. A fact would name the
+  deleted label. Another node's end fact may still mention it in free text. A node that still holds such a lease gets
+  "not found" at its next renewal, and tells the holder. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): A delete also discards an approval that was made by fingerprint and is tied to the
+  label's machine, and prints it. Otherwise the machine would register again approved. Approvals that no machine has
+  presented, and machine admissions, stay.
+- 2026-12-23 (run best guess, addition): A delegation is refused for a label the broker does not know, which includes a deleted
+  one. A delegation outlives a registration, so it would pass to whatever registers under the label next. This also
+  refuses a label the broker has never seen, which was accepted before. No documented flow delegates before the node
+  runs. The Impacts entry for NIT-006 now says so.
+- 2026-12-23 (run best guess): NIT-004, NIT-006, and NIT-007 took "Superseded in part by NIT-011" markers. NIT-006 took one because its
+  text on what a forgotten label keeps no longer holds for a deleted one.
+- 2026-12-23 (run best guess): A rollback after a delete can end the reservation. The older broker drops the tombstone,
+  and the same machine registering there turns the minimal row into an ordinary unapproved row. The newer broker cannot
+  tell it apart, so no code changed. "ADR Deviations" records the path. The risk "Another host takes an expired label"
+  said "A deleted label is covered by its tombstone", with no exception. It now names both.
+- 2026-12-23 (run best guess): A tombstone records the label derivation version, per ADR-05 P5. It is one optional
+  field, so the store keeps its version.
 
 ## References
 
 - `spec/bugs/20261220-registration-grows-store-without-bound.md`
 - ADR-01: the broker never connects to a machine, so a limit only refuses or closes what a node opened
-- ADR-05: an identifier is never reassigned, except under C1. "A deleted label leaves a tombstone" and the ADR Deviations entry cover the
-  collision that a removed row no longer detects
+- ADR-05: an identifier is never reassigned, except under C1. "ADR Deviations" lists where a label can be reassigned
+  without it: a second delete, and a rollback after a delete. "A deleted label leaves a tombstone" covers the collision
+  that a removed row no longer detects
 - `spec/bugs/20261221-pending-admission-rewrites-store.md`
 - ADR-08: removing authority needs a proof no session can make, so delete is a broker-host command

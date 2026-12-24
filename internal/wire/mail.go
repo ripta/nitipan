@@ -65,6 +65,7 @@ const (
 	ReasonForgotten    = "the recipient's machine was forgotten with the message stored but unread"
 	ReasonBadRecipient = "the recipient could not be resolved"
 	ReasonRebound      = "the recipient's machine was bound to a different user"
+	ReasonDeleted      = "the recipient's machine was deleted from the broker"
 
 	// ReasonNotAllowed and ReasonNoSharedLease bounce mail from another user that the broker re-checked
 	// before delivery. The grant that admitted its conversation was revoked, or a first message's

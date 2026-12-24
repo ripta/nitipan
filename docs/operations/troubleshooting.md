@@ -248,6 +248,7 @@ Bounce reasons include:
 - `the recipient's machine stayed unapproved or forgotten for 7 days`
 - `the recipient's machine was forgotten with the message stored but unread`
 - `the recipient's machine was bound to a different user`
+- `the recipient's machine was deleted from the broker`
 - `sender no longer allowed`
 - ``recipient holds no `shared` lease``
 

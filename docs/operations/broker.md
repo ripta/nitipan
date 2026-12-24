@@ -310,7 +310,10 @@ fields it does not know, and drops them on its next write. A rollback therefore 
 | `advance_approvals`  | Approvals made by fingerprint that still wait.     | They are lost. The machine is unapproved. Approve again. |
 | `machine_admissions` | Machines admitted past the cap and not yet paired. | They are lost. Admit the machine again.                  |
 | `contact_stamped`    | When the broker first recorded last contact.       | The next newer broker gives every label a full period.   |
-| `tombstones`         | Machines whose deleted labels stay theirs.         | Nothing writes it yet, so nothing is lost.               |
+| `tombstones`         | Machines whose deleted labels stay theirs.         | A small row holds one until its machine registers there.  |
+
+After that machine registers on the older broker, the label is an ordinary unapproved one. The newer broker can then
+expire or evict it, and another machine can take it.
 
 An older broker also neither caps nor expires unapproved labels.
 
@@ -333,6 +336,10 @@ names `nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <
 
 Removing a label removes its node, its pending keys, its pairing code, its lapsed leases, and the stored results of
 its requests. The same node makes the label again when it next registers. A request it retries then runs again.
+
+`nitipan broker delete <label>` removes a forgotten label. The broker then keeps a small row and a tombstone with its
+machine ID and uid, so only that machine can make the label again. Neither counts against the limit, and neither
+expires. See [Users and access](users-and-access.md).
 
 A registration's machine ID, host name, user name, and node version are each at most 256 bytes. A pairing hash is at
 most 128 bytes. A longer value is refused and nothing is stored.
@@ -463,8 +470,9 @@ Stop the broker with `launchctl bootout`, put the store file back at its path, a
 `launchctl bootstrap`. Restoring a 1.x file onto a 2.0 broker runs the upgrade again.
 
 Everything written after the backup is gone. That covers leases, request outcomes, bindings, admissions, delegations,
-grants, and queued mail. A `forget` or a `revoke-user` run after the backup is undone too. Run each one again after the
-restore. The restored file can also turn cross-user features back on or off, as they were at the backup.
+grants, and queued mail. A `forget`, a `delete`, or a `revoke-user` run after the backup is undone too. Run each one
+again after the restore, and run `forget` before `delete`. The restored file can also turn cross-user features back on or
+off, as they were at the backup.
 
 ### What a restore does to fencing tokens
 

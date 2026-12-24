@@ -266,6 +266,9 @@ Retire the old key first.
    Mail still queued for the label waits for its next approved key. Mail stored on the old machine and never read
    bounces to its senders without its body.
 
+   For a machine that will not come back, run `nitipan broker delete <label>` next and stop here. See
+   [Users and access](users-and-access.md).
+
 2. On the machine, generate a new key:
 
    ```sh
@@ -291,6 +294,15 @@ Retire the old key first.
 
 Do not approve the old key again. A forgotten key that registers again only waits as pending. It gets no mail, and it
 is refused for leases while cross-user features are on.
+
+## A deleted label
+
+`nitipan broker delete <label>` on the broker host removes the label. A node that still runs on that machine registers
+again as a new, unapproved label. At the next renewal the broker accepts, its holders get a notice that it had no record
+of their lease. Claim it again.
+
+A node on a different machine that derives the same label is refused. The error names both machines and
+`nitipan broker delete <label>`. Run that command only when the old machine is gone.
 
 ## Logs
 

@@ -37,9 +37,9 @@ func (k NodeKey) String() string {
 
 // Errors for addresses and labels.
 var (
-	// ErrUnknownLabel means no node with that label ever registered, so an address with it names
-	// nothing.
-	ErrUnknownLabel = errors.New("the broker has never seen this machine label")
+	// ErrUnknownLabel means the broker knows no such label, a deleted one included, so an address with
+	// it names nothing.
+	ErrUnknownLabel = errors.New("the broker does not know this machine label")
 
 	// ErrBadAddress means the text is not <handle>@<label>.
 	ErrBadAddress = errors.New("not a <handle>@<label> address")
@@ -57,7 +57,7 @@ type Address struct {
 	Machine LabelRecord
 }
 
-// ValidateAddress checks an address against the seen-label table. A label that was never seen is
+// ValidateAddress checks an address against the seen-label table. A label the broker does not know is
 // refused, so mail is never queued for a machine that may not exist.
 func (b *Broker) ValidateAddress(addr string) (Address, error) {
 	local, label, found := strings.Cut(addr, "@")
@@ -68,8 +68,8 @@ func (b *Broker) ValidateAddress(addr string) (Address, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	row, ok := b.store.Data().Labels[label]
-	if !ok {
+	row := b.store.Data().Labels[label]
+	if !knownLabel(b.store.Data(), label) {
 		return Address{}, fmt.Errorf("label %q: %w", label, ErrUnknownLabel)
 	}
 

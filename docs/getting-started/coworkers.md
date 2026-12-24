@@ -213,7 +213,8 @@ Bob cannot `break --force` your lease. You can end any lease with `nitipan broke
 ## 9. Delegate to a shared agent
 
 A shared agent serves several users. It claims in a user's reach only under that user's standing delegation to the
-agent's label. Say the agent runs on a machine with the label `<agent label>`.
+agent's label. Say the agent runs on a machine with the label `<agent label>`. Its node must have run once before Bob
+can grant the delegation.
 
 1. Bob opens the sign-in page, chooses "Grant Delegation", and signs in. He types the agent's label and chooses
    "Confirm Grant". No request through a node can grant a delegation.

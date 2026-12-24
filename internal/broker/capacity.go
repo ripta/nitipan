@@ -26,10 +26,19 @@ func minimalRow(d *Data, label string) bool {
 	return !registered
 }
 
+// knownLabel reports whether the label has a row that is more than a minimal row. A minimal row or a
+// tombstone only keeps another machine from taking a label, so every command and address reads such a
+// label as unknown.
+func knownLabel(d *Data, label string) bool {
+	_, ok := d.Labels[label]
+
+	return ok && !minimalRow(d, label)
+}
+
 // unapprovedLabel reports whether the label has no pinned key, no awaited fingerprint, and no forgotten
 // mark. Only such a label is capped and expires, since it never held authority.
 func unapprovedLabel(d *Data, label string) bool {
-	if _, ok := d.Labels[label]; !ok || minimalRow(d, label) {
+	if !knownLabel(d, label) {
 		return false
 	}
 
@@ -223,8 +232,5 @@ func (b *Broker) removedLocked(r removedLabels) {
 
 // newLabelLocked reports whether registering under the label adds an unapproved label to the store.
 func (b *Broker) newLabelLocked(label string) bool {
-	d := b.store.Data()
-	_, seen := d.Labels[label]
-
-	return !seen || minimalRow(d, label)
+	return !knownLabel(b.store.Data(), label)
 }

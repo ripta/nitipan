@@ -99,6 +99,10 @@ func (b *Broker) Pending() []PendingLabel {
 	var out []PendingLabel
 
 	for label, row := range b.store.Data().Labels {
+		if !knownLabel(b.store.Data(), label) {
+			continue
+		}
+
 		pin := b.store.Data().Pins[label]
 		if pin.PinnedHash != "" && len(pin.Pending) == 0 && pin.Awaiting == "" {
 			continue
@@ -157,7 +161,7 @@ func (b *Broker) Approve(label, fingerprint string) (AdminApproved, error) {
 		return AdminApproved{}, fmt.Errorf("%q: %w", fingerprint, ErrBadFingerprint)
 	}
 
-	if _, ok := b.store.Data().Labels[label]; !ok {
+	if !knownLabel(b.store.Data(), label) {
 		return AdminApproved{}, fmt.Errorf("label %q: %w", label, ErrUnknownLabel)
 	}
 
@@ -277,7 +281,7 @@ func (b *Broker) Forget(label string) error {
 
 // forgetLocked forgets one label in its own commit, as Forget describes.
 func (b *Broker) forgetLocked(label string) error {
-	if _, ok := b.store.Data().Labels[label]; !ok {
+	if !knownLabel(b.store.Data(), label) {
 		return fmt.Errorf("label %q: %w", label, ErrUnknownLabel)
 	}
 
@@ -445,6 +449,9 @@ const (
 	AdminPathApproveFingerprint = "/approve-fingerprint"
 	AdminPathAdmitMachine       = "/admit-machine"
 	AdminPathWithdraw           = "/withdraw"
+
+	// Delete has a route of its own for the same reason.
+	AdminPathDelete = "/delete"
 )
 
 // AdminHandler serves the approval commands. It is mounted on the admin socket only.
@@ -467,6 +474,7 @@ func (b *Broker) AdminHandler() http.Handler {
 	mux.HandleFunc("POST "+AdminPathRevokeUser, b.handleAdminRevokeUser)
 	mux.HandleFunc("POST "+AdminPathCrossUser, b.handleAdminCrossUser)
 	mux.HandleFunc("POST "+AdminPathBreak, b.handleAdminBreak)
+	mux.HandleFunc("POST "+AdminPathDelete, b.handleAdminDelete)
 
 	return mux
 }
@@ -778,7 +786,7 @@ func (b *Broker) adminResult(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrUnknownLabel), errors.Is(err, ErrNothingWaiting):
 		writeErr(w, http.StatusNotFound, wire.CodeBadRequest, err.Error())
 	case errors.Is(err, ErrBadFingerprint), errors.Is(err, ErrAlreadyPinned), errors.Is(err, ErrOwnerUser),
-		errors.Is(err, ErrSeveralLabels):
+		errors.Is(err, ErrSeveralLabels), errors.Is(err, ErrNotForgotten):
 		writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, wire.CodeUnavailable, err.Error())

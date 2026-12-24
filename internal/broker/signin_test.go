@@ -499,6 +499,20 @@ func TestAGrantOnThePageMakesTheDelegation(t *testing.T) {
 	}
 }
 
+// TestAGrantToALabelTheBrokerDoesNotKnowSaysSo catches a refused grant answered as a broker fault.
+func TestAGrantToALabelTheBrokerDoesNotKnowSaysSo(t *testing.T) {
+	h, _, page, _ := newPageWorld(t, true)
+
+	status, body := page.Submit("grant", url.Values{"label": {"no-such-machine-label"}})
+	if status != http.StatusNotFound || !strings.Contains(body, "Run the node on that machine") {
+		t.Errorf("grant: %d %s", status, body)
+	}
+
+	if len(h.data().Delegations) != 0 {
+		t.Errorf("delegations = %+v", h.data().Delegations)
+	}
+}
+
 // TestARevokeOnThePageEndsTheDelegationsLeases proves the revoke form, submitted after a sign-in, removes
 // the signer's delegation and ends the lease the label held for the signer. It is the page's own proof of
 // the revoke. The broker-side effects of a revoke are proven by TestRevokingADelegationTellsTheAgentsNode.

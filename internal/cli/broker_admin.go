@@ -87,7 +87,7 @@ approve it.`,
 		Short: "Unpin a label whose machine was reinstalled or wiped",
 		Long: `Unpin the label and drop its node's key. Mail still queued for the label waits for its next approved key and
 is never handed to an unapproved one. Mail already stored on the machine and never read bounces to its
-senders without its body.`,
+senders without its body. To remove the label for good, run 'nitipan broker delete <label>' next.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.runBrokerAdmin(cmd, broker.AdminPathForget, map[string]string{"label": args[0]},
@@ -173,7 +173,21 @@ and each holder's node writes a notice.`,
 		RunE: func(cmd *cobra.Command, args []string) error { return a.runBrokerRevokeUser(cmd, args[0]) },
 	}
 
-	cmds := []*cobra.Command{pending, forget, confirmUpgrade, breakLease, crossUser, admissions, admit, link, bindings, revokeUser}
+	deleteLabel := &cobra.Command{
+		Use:   "delete <label>",
+		Short: "Delete a forgotten label, with its mail, leases, and delegations",
+		Long: `Remove a forgotten label. Run this on the broker host, after 'nitipan broker forget <label>'. It cannot be undone.
+
+Mail still waiting for the label bounces to its senders, and mail the label sent is still delivered. The label's
+leases end, and every delegation to it is dropped. The broker keeps which machine had the label, so no other machine
+can take it. That machine may register again, as a new label that nobody approved.
+
+On a label that was already deleted, the command removes what was kept, so another machine may take the label.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error { return a.runBrokerDelete(cmd, args[0]) },
+	}
+
+	cmds := []*cobra.Command{pending, forget, deleteLabel, confirmUpgrade, breakLease, crossUser, admissions, admit, link, bindings, revokeUser}
 
 	return append(cmds, a.approvalCmds()...)
 }
@@ -309,6 +323,29 @@ func (a *app) runBrokerRevokeUser(cmd *cobra.Command, userID string) error {
 	fmt.Fprintf(out, "  ended leases: %s\n", listOrNone(ans.Leases))
 
 	_, err := fmt.Fprintf(out, "  removed %d admissions, %d delegations, and %d mail grants\n", ans.Admissions, ans.Delegations, ans.MailGrants)
+
+	return err
+}
+
+func (a *app) runBrokerDelete(cmd *cobra.Command, label string) error {
+	var ans broker.AdminDeleted
+	if err := a.adminAnswer(http.MethodPost, broker.AdminPathDelete, map[string]string{"label": label}, &ans); err != nil {
+		return err
+	}
+
+	out := cmd.OutOrStdout()
+
+	if ans.Cleared {
+		fmt.Fprintf(out, "cleared the deleted label %s. Another machine may take it now.\n", label)
+	} else {
+		fmt.Fprintf(out, "deleted %s\n", label)
+	}
+
+	fmt.Fprintf(out, "  ended leases: %s\n", listOrNone(ans.Leases))
+	fmt.Fprintf(out, "  bounced %d messages, dropped %d waiting bounces, and removed %d delegations\n",
+		ans.Bounced, ans.DroppedBounces, ans.Delegations)
+
+	_, err := fmt.Fprintf(out, "  discarded awaited approvals: %s\n", listOrNone(ans.Awaited))
 
 	return err
 }

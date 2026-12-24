@@ -32,7 +32,7 @@ counts as the broker owner's then, and its claims for another user are refused.
 A shared agent serves several users. It claims at a user's `user` reach only under that user's standing delegation to
 the agent's label. Grant or revoke a delegation on the broker's sign-in page with "Grant Delegation" or "Revoke
 Delegation". Each action needs its own sign-in. Type the agent's label on the form that follows. No request through a
-node can grant or revoke a delegation.
+node can grant or revoke a delegation. A grant needs a label the broker knows, so the agent's node must have run once.
 
 The agent claims for a user with `nitipan acquire --acting-for <user label>`. The user tells the agent their user
 label, which `nitipan who am-i` prints. The lease then counts among that user's `user` leases only. A claim for another

@@ -587,8 +587,7 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if held, ok := b.labelHolderLocked(label, nk); ok {
 		now := LabelRecord{MachineID: req.MachineID, UID: req.UID, Host: req.Host, User: req.User}
 
-		writeErr(w, http.StatusConflict, wire.CodeLabelConflict, fmt.Sprintf("label %q is derived by both %s and %s: %v",
-			label, describeMachine(held), describeMachine(now), ErrLabelCollision))
+		writeErr(w, http.StatusConflict, wire.CodeLabelConflict, b.collisionLocked(label, held, now))
 
 		return
 	}
@@ -741,6 +740,18 @@ func (b *Broker) labelHolderLocked(label string, nk NodeKey) (LabelRecord, bool)
 	}
 
 	return LabelRecord{}, false
+}
+
+// collisionLocked says why a machine may not register under a label another machine holds.
+func (b *Broker) collisionLocked(label string, held, now LabelRecord) string {
+	if knownLabel(b.store.Data(), label) {
+		return fmt.Sprintf("label %q is derived by both %s and %s: %v", label, describeMachine(held), describeMachine(now),
+			ErrLabelCollision)
+	}
+
+	return fmt.Sprintf("label %q is derived by both the machine of a deleted label (machine %s, uid %d) and %s: %v. To free the "+
+		"label, run 'nitipan broker delete %s' on the broker host", label, held.MachineID, held.UID, describeMachine(now),
+		ErrLabelCollision, label)
 }
 
 // recordRegistrationLocked stores a node's registration under its label, and removes the labels it

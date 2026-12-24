@@ -198,6 +198,7 @@ nitipan broker approve <fingerprint>           # approve a machine by its key, b
 nitipan broker admit-machine <fingerprint>     # let a machine register past the unapproved limits
 nitipan broker withdraw <fingerprint>          # remove a waiting approval or admission
 nitipan broker forget <label>                  # unpin a label whose machine was reinstalled
+nitipan broker delete <label>                  # remove a forgotten label, with its mail, leases, and delegations
 nitipan broker confirm-upgrade                 # delete the kept v1 file, making rollback impossible
 nitipan broker admissions                      # list people who signed in but are not admitted
 nitipan broker admit <issuer> <sub> <email>    # admit a user by their issuer plus sub, and print their user ID

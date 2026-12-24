@@ -444,6 +444,7 @@ people type is `<handle>@<label>`.
 - The broker keeps a persistent table of labels it has seen, with each one's machine ID, uid, LocalHostName for
   display, and last-seen time. The table validates addresses only. It never allocates a label. An address whose label
   was never seen is refused with an error, rather than queued as mail for an offline machine
+  Superseded in part by NIT-011; see Decision Log.
 - The node keeps a random instance key in its state directory and presents it on connect. A connection with the same
   machine ID, uid, and key replaces the broker's old stream for that node, which covers a half-open stream after sleep.
   A different key while the old stream is live is refused and reported. A stream counts as live while the broker has
@@ -1193,6 +1194,11 @@ Amended 2026-10-24; see Decision Log.
   unknown, as the claim path already refuses it. The refused claimant's transient anchor can still produce a brief
   overlap notice, which M3's As built block records. The As built text for the derived entries lost its symbol and
   path names.
+- 2026-12-23: "The machine part of a qualified name" is superseded in part by NIT-011. It said the seen-label table
+  "validates addresses only. It never allocates a label. An address whose label was never seen is refused with an
+  error", and no row was ever removed from the table. NIT-011 removes rows in two ways. An unapproved label expires or
+  is evicted past a cap. A broker-host command deletes a forgotten label, which leaves a minimal row and a tombstone
+  that address validation reads as unknown. An address whose label was removed fails with the unknown-label error.
 
 ## References
 

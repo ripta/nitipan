@@ -131,6 +131,7 @@ exists.
   then acts for nobody once cross-user features are on, and in the owner's one scope while they are off. Delegations
   to a forgotten label stay and act on nothing until it is bound again. A binding to the same user keeps them, as for
   a reinstalled machine. Amended 2026-11-10; see Decision Log
+  Superseded in part by NIT-011; see Decision Log.
 - The store change is a new major version of NIT-004's broker store. NIT-004 keeps the previous file beside it, so a
   rollback starts an older broker from the pre-upgrade state. A rollback loses every binding, admission, delegation,
   and grant made since, and turns cross-user features off with them. An older broker can never read a coworker's
@@ -1176,6 +1177,11 @@ message the node stored. Both were proved with the node's first stream still ope
   11. "Version skew" called `whoami` a new request version. It is a new request kind at version 4. The bullet now
       says so. The "A session reads the node key" mitigation named "list bindings", which had no command. It now
       names the broker-host commands that exist.
+- 2026-12-23: "Node credential" is superseded in part by NIT-011. It said a forgotten label keeps its last bound
+  user, so the next binding has something to compare against, and "Delegations to a forgotten label stay and act on
+  nothing until it is bound again". NIT-011 lets the broker owner delete a forgotten label. The delete drops its last
+  bound user and every delegation to it. It also bounces the label's mail, so no later user receives it. A delegation
+  is now granted only to a label the broker knows, so none can wait for a deleted label.
 
 ## References
 
