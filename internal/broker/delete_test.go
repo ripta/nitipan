@@ -645,7 +645,10 @@ func TestADeletedLabelsMachineComesBackWithNothing(t *testing.T) {
 }
 
 // TestAfterADeleteOnlyItsMachineTakesTheLabel catches a delete that frees the label for another machine,
-// also after a rollback to a broker that drops tombstones, and a tombstone that goes with a later expiry.
+// and a tombstone that goes with a later expiry.
+//
+// The rollback it covers is one to a broker that drops tombstones while the delete's minimal row is all that
+// is left of the label. It does not cover a rollback after the deleted machine registered again.
 func TestAfterADeleteOnlyItsMachineTakesTheLabel(t *testing.T) {
 	h := newHarness(t, func(c *Config) {
 		c.Limits.UnapprovedExpiry = 24 * time.Hour

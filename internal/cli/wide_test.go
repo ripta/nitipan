@@ -416,11 +416,13 @@ var longNameTests = []longNameTest{
 // TestAnOverLongNameIsRefusedBeforeAnythingIsTaken catches a name the broker would refuse that the CLI
 // accepts, takes a machine lease with, and keeps for every later claim.
 func TestAnOverLongNameIsRefusedBeforeAnythingIsTaken(t *testing.T) {
+	// The cases share one rig, since a rig starts two machines. Each compares the leases with what they
+	// were before its own command, so a lease an earlier case set up does not matter.
+	tm := newTwoMachines(t)
+	tm.m1.w.cwd = tm.repo1
+
 	for _, test := range longNameTests {
 		t.Run(test.Name, func(t *testing.T) {
-			tm := newTwoMachines(t)
-			tm.m1.w.cwd = tm.repo1
-
 			if test.Setup != nil {
 				wantStatus(t, tm.m1.w.run(tm.c1, test.Setup...), exitcode.OK)
 			}

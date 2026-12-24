@@ -63,6 +63,18 @@ acts that hand out authority. They count as proof of the person's choice only be
 An agent session running as the broker's OS user on the broker host could approve its own machine.
 [ADR-08](../../spec/adrs/ADR-08-broker-authority-needs-a-proof-no-session-can-make.md) records this decision.
 
+## Unapproved, for a label and for a node
+
+The limits below use "unapproved" for two things:
+
+- An unapproved label is one with no pinned key, no awaited fingerprint, and no forgotten mark. The label cap and the
+  label expiry count these.
+- An unapproved node is a node whose label is not pinned to its key. An unapproved machine means the same. The limits on
+  what a node may keep and how often it may write apply to these.
+
+A forgotten or awaited label is not an unapproved label. A node that registers under one is still unapproved until the
+label is pinned to its key.
+
 ## The config file
 
 The broker reads `~/.config/nitipan/broker.json`. The home directory comes from the user database, not from `HOME`,
@@ -310,19 +322,29 @@ fields it does not know, and drops them on its next write. A rollback therefore 
 | `advance_approvals`  | Approvals made by fingerprint that still wait.     | They are lost. The machine is unapproved. Approve again. |
 | `machine_admissions` | Machines admitted past the cap and not yet paired. | They are lost. Admit the machine again.                  |
 | `contact_stamped`    | When the broker first recorded last contact.       | The next newer broker gives every label a full period.   |
-| `tombstones`         | Machines whose deleted labels stay theirs.         | A small row holds one until its machine registers there.  |
+| `tombstones`         | Machines whose deleted labels stay theirs.         | They are lost. Some labels stay held for a while.         |
 
-After that machine registers on the older broker, the label is an ordinary unapproved one. The newer broker can then
-expire or evict it, and another machine can take it.
+A deleted label is then held only by what its row still says:
+
+- The machine has not registered again. A small row holds the label until that machine registers on the older broker.
+  The label is then an ordinary unapproved one.
+- The machine registered again before the rollback. The label is already an ordinary unapproved one. It needs no
+  registration on the older broker.
+- The machine registered again, and the label then expired or was evicted. Nothing is left, and any machine can take
+  the label at once.
+
+Back on the newer broker, an ordinary unapproved label can expire or be evicted, and another machine can then take it.
 
 An older broker also neither caps nor expires unapproved labels.
 
 ## Unapproved labels
 
-A label is unapproved while it has no pinned key, awaits no approved fingerprint, and was not forgotten. Any host that
-reaches the broker can make one, so the broker bounds them:
+Any host that reaches the broker can make an [unapproved label](#unapproved-for-a-label-and-for-a-node), so the broker
+bounds them:
 
-- It holds at most 500 unapproved labels. A new label past that evicts the one that was out of contact the longest.
+- It holds at most 500 unapproved labels. A new label past that evicts the one that was out of contact the longest. A
+  store that already holds more than 500 at the upgrade loses every excess label that nothing protects, all at once, on
+  the first new label.
 - It removes an unapproved label after 90 days with no contact.
 - It never evicts or expires a label with a live lease, an open event stream, or a delegation. A lapsed lease does not
   protect one. A delegation is authority a user granted by signing in, so only that user or a broker-host command
@@ -414,8 +436,9 @@ Four values are cut and never refused:
 
 ### What an unapproved node may keep
 
-A node is unapproved until its label is pinned to its key. After the upgrade to these limits, every machine that nobody
-approved is held to them. `nitipan broker approve` lifts them. Admitting a machine past the label cap does not.
+These limits apply to every [unapproved node](#unapproved-for-a-label-and-for-a-node). That includes each such machine
+the broker already knew before the upgrade to these limits. `nitipan broker approve` lifts them. Admitting a machine
+past the label cap does not.
 
 | Limit per label                          | Value   |
 | ---------------------------------------- | ------- |

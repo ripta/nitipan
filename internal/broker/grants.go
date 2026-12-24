@@ -219,7 +219,7 @@ func (b *Broker) sweepLocked() {
 		switch {
 		case g.State == wire.StateLive && b.dl[id] < now:
 			lapse = append(lapse, id)
-		case g.State == wire.StateLapsed && b.unseen(g, wall):
+		case g.State == wire.StateLapsed && now >= b.unseenFrom && b.unseen(g, wall):
 			drop = append(drop, id)
 		}
 	}
@@ -269,6 +269,10 @@ func (b *Broker) sweepLocked() {
 		return
 	}
 
+	for _, id := range drop {
+		b.dropLeaseEventsLocked(b.g.grants[id].nodeKey(), id)
+	}
+
 	b.g = next
 	b.removedLocked(gone)
 
@@ -300,8 +304,13 @@ type awakeClock struct{ start time.Time }
 
 func (c awakeClock) Now() time.Duration { return time.Since(c.start) }
 
-// unseen reports whether the lease's label has not been seen for 30 days.
+// unseen reports whether the lease's label has not been seen for 30 days. A label the broker refuses
+// because cross-user features are off cannot be seen, so it never counts as unseen.
 func (b *Broker) unseen(g *grant, wall time.Time) bool {
+	if b.scopeRefusalLocked(g.Node) == crossUserOffRefusal {
+		return false
+	}
+
 	last := b.lastContactLocked(g.Node)
 
 	return !last.IsZero() && wall.Sub(last) > UnseenLabelTTL
@@ -309,8 +318,34 @@ func (b *Broker) unseen(g *grant, wall time.Time) bool {
 
 // announceLocked queues the lease's new state for its node. The reply to a call can arrive before or
 // after this event, and the node orders them by revision.
+//
+// The new state replaces any the node has not acked for the same lease, so a node with no stream holds
+// one event for each lease. The node keeps the highest revision it is given, and writes a notice only
+// for a lease that was taken or ended, which is a lease's last state. The new event goes to the end of
+// the queue, since an open stream has passed the old one's place.
 func (b *Broker) announceLocked(g *grant) {
-	_, _ = b.enqueueLocked(g.nodeKey(), wire.EventLease, b.viewOf(g))
+	key := g.nodeKey()
+
+	b.dropLeaseEventsLocked(key, g.ID)
+
+	if _, err := b.enqueueLocked(key, wire.EventLease, b.viewOf(g)); err == nil {
+		queue := b.nodes[key].queue
+		queue[len(queue)-1].lease = g.ID
+	}
+}
+
+// dropLeaseEventsLocked drops the queued states of leases the node has no more use for. It is called
+// where a lapsed lease is removed, and where the node itself removes an end fact. An end fact the broker
+// owner clears keeps its event, since the node may not have heard it.
+func (b *Broker) dropLeaseEventsLocked(key NodeKey, ids ...string) {
+	ns, ok := b.nodes[key]
+	if !ok {
+		return
+	}
+
+	ns.queue = slices.DeleteFunc(ns.queue, func(q queued) bool {
+		return q.lease != "" && slices.Contains(ids, q.lease)
+	})
 }
 
 // viewOf renders a grant for the wire. A live lease's expiry follows its monotonic deadline.
@@ -1068,6 +1103,7 @@ func (b *Broker) handleRelease(w http.ResponseWriter, r *http.Request, node Node
 
 	for _, g := range hit {
 		delete(b.dl, g.ID)
+		b.dropLeaseEventsLocked(node, g.ID)
 	}
 }
 
@@ -1162,6 +1198,7 @@ func (b *Broker) handleBreak(w http.ResponseWriter, r *http.Request, node NodeKe
 		delete(s.grants, g.ID)
 	}) {
 		delete(b.dl, g.ID)
+		b.dropLeaseEventsLocked(node, g.ID)
 	}
 }
 
@@ -1318,13 +1355,16 @@ func (b *Broker) afterSnapshot(node NodeKey, acked []string) (mine []wire.Lease,
 	}
 
 	if len(drop) > 0 {
-		_ = b.mutate(func(s *gstate) error {
+		err := b.mutate(func(s *gstate) error {
 			for _, id := range drop {
 				delete(s.grants, id)
 			}
 
 			return nil
 		})
+		if err == nil {
+			b.dropLeaseEventsLocked(node, drop...)
+		}
 	}
 
 	return b.leasesLocked(func(g *grant) bool { return g.nodeKey() == node }), len(drop) > 0

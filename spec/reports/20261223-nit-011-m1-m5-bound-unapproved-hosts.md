@@ -12,10 +12,18 @@ The run is in progress. M1 has landed: unapproved labels are capped at 500 and e
 can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
 source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
 again. M3 has landed: claims and stored results have size limits, and a machine nobody approved is held to counts, a
-byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 has landed: pending admissions and unfinished sign-ins
-are capped and expire. The row review and the final review remain.
+byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 has landed:
+pending admissions and unfinished sign-ins are capped and expire. The row review has landed its fixes. The final review
+remains.
 
 These guesses need the user's review first:
+
+- A rollback to an older broker can free a deleted label in three ways, not one. In one of them, any machine can take
+  the label at once. Keeping the label reserved across a rollback needs a design call. See "Row review" below.
+- A label whose delegation was revoked can expire with no tombstone. The run reads ADR-05's carve-out C1 as not
+  covering it, since a delegation to a label nobody approved never acts. See "Row review" below.
+- After cross-user features come back on, the 30-day drop of lapsed leases waits one lease term. A coworker's machine
+  that stays offline for that term still loses them. See "Row review" below.
 
 - `nitipan broker delete` on a label that has only a minimal row or a tombstone clears it, as the user decided. That
   releases a label that once held authority, which ADR-05's carve-out C1 does not allow. The proposal records it as a
@@ -532,6 +540,87 @@ sign-in. That needs over 1,000 accounts at the configured provider. No decision 
 
 ADR candidates: none.
 
+## Row review
+
+Commits: "spec: file two bugs found while fixing the unapproved-host review", then "broker: close what the
+unapproved-host bounds left open".
+
+A fresh reviewer and an ADR check read the whole row. A fresh implementer applied the fixes.
+
+Checks: `make fmt` and `make ci` exit 0, with 0 lint issues. `proposals.py freeze` prints `[]`. `proposals.py check`
+prints the two findings that the row finish clears. The scope was the full suite. Package times: `internal/broker`
+54 s, `internal/node` 38 s, `internal/cli` 221 s. The last run after the follow-ups ran `internal/broker` fresh at
+46 s, and took the other packages from the test cache.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| The per-node event queue had no bound, so a host with no approval could grow broker memory | CONFIRMED by a probe | Fixed. It predates the row |
+| A coworker's approved machine lost its lapsed leases after 30 days with cross-user features off | CONFIRMED by a failing test | Fixed, as a correctness fix |
+| Two user decisions were narrower in the code than in the text | CONFIRMED | Recorded as correctness fixes. The text is unchanged |
+| The Decision Log repeated seven entries | CONFIRMED by script | Fixed |
+| A rollback frees a deleted label in two ways the deviation entry did not admit | CONFIRMED by a temporary test | The entry, the risk, and the docs now state all three. The code is unchanged. Left for the user |
+| A label whose delegation was revoked expires with no tombstone | PLAUSIBLE | Recorded as a reading of ADR-05 C1. Left for the user |
+| The first deviation entry cited P5 | proposal | Fixed. It cites P2 alone |
+| M4's rollback check was false in two of three states | CONFIRMED | Amended, with a marker and a log entry |
+| The sign-in cap loop could spin if a list invariant broke | CONFIRMED by a hanging test | Fixed. Eviction is one step, and the expiry loop cannot repeat a failed removal |
+| M1's As built said nothing writes a tombstone | proposal | Corrected |
+| Docs: `admit-machine` wording, two meanings of "unapproved", the over-cap upgrade, the second delete | docs | Fixed |
+| Three open risks were missing from Risks | proposal | Added |
+| One CLI test booted four rigs | test cost | Fixed. The cases share one rig |
+
+What the fixes do:
+
+- A newer lease event replaces the queued one for that lease. Events are dropped when their lapsed lease is removed.
+  Only lapsed, taken, and ended events are queued, and the node keeps the highest revision, so the latest alone is
+  enough. Claim-refused and stage events are not bounded over time. Each needs a coworker's claim or a pinned sender.
+- The 30-day drop skips a label the broker refuses because cross-user features are off. A skip alone failed the test,
+  since a sweep runs before the node's contact is recorded. So the drop also waits one lease term after the features
+  come on. The wait is kept in memory.
+
+Correctness fixes on the user's decisions, each with a line beside the decision and no change to its text:
+
+- "Unapproved labels are capped and expire": a label that holds a delegation is never expired or evicted. Removing
+  the label deletes its delegation with no proof, which ADR-08 forbids. Traced in `removeLabelsInto`.
+- "Unfinished sign-ins are capped as a memory bound": unfinished sign-ins are evicted first. A flood of starts from
+  outside voided an admitted person's form. A test showed it.
+- "Last seen means last contact": the coworker fix above.
+
+The implementer first wrote the first two as pending overrides. The coordinator changed them, since each meets the
+tests in "Correctness Fixes" in the proposal standards.
+
+Bugs found:
+
+- Fixed, in the row-fix commit: the event queue. It could not be split out, since it shares three files with the
+  coworker fix.
+- Filed: `spec/bugs/20261223-list-stalls-against-its-own-node.md`. Confirmed by a goroutine dump. It may explain the
+  spread in `internal/cli` times. That is not verified.
+- Filed: `spec/bugs/20261223-unbound-label-loses-lapsed-leases-with-cross-user-on.md`. Traced, not run.
+
+Unowned failures: none.
+
+Best guesses made in the row review:
+
+- The drop waits one lease term after the features come on. Recording a contact at that moment was rejected, since
+  `bindings` would show a contact that never happened. Rests on the start and wake grace in "Last contact is saved in
+  batches".
+- An end fact the owner cleared by hand keeps its queued event, since the node may not have heard it.
+- A label whose delegation was revoked never held authority, under ADR-05 C1.
+
+Left for the user, not built:
+
+- Keeping a deleted label reserved across a rollback. One sketch writes an empty pin record at delete, which an older
+  broker keeps. It is unverified, and it changes what a minimal row is. A smaller option protects a row with a
+  tombstone, which helps only while rolled back.
+- A bound on a registered node's snapshot in memory. A probe held about 45 MiB of heap for one 8 MiB body of small
+  entries. That is about 22 GiB at 500 labels. A bound changes what discovery shows.
+
+Not measured: the shared-rig CLI test with no lock stall. The implementer saw 7.55 s fall to about 7 s, with 5 s of
+both in the stall the first filed bug describes.
+
+ADR candidates: none. The ADR check weighed two rules on version skew. NIT-004 already states both as ADR-04 applied.
+
 ## Status
 
-Changed: M1 to M5 are built, reviewed, and committed. Open: the row review and the final review.
+Changed: M1 to M5 and the row review's fixes are committed. Open: finishing the row, and the final review.

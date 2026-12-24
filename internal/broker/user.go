@@ -550,6 +550,7 @@ func (b *Broker) RevokeUser(userID string) (RevokedUser, error) {
 //
 // Turning them off makes the broker serve only the owner's labels and unbound labels again. Every other
 // user's binding, leases, delegations, and grants stay, so turning them on again serves those users as before.
+// The drop of lapsed leases skips those users' labels meanwhile, and waits one term once the features are on.
 func (b *Broker) SetCrossUserEnabled(enable bool) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -624,11 +625,18 @@ func (b *Broker) SetCrossUserEnabled(enable bool) ([]string, error) {
 		}
 	}
 
-	return unbound, b.commit(func(d *Data) error {
+	err := b.commit(func(d *Data) error {
 		d.CrossUserEnabled = true
 
 		return nil
 	})
+	if err == nil {
+		// A label refused until now could not make contact. Its node gets one term to do so before the
+		// drop of lapsed leases judges it again, the grace a start or a wake gives.
+		b.unseenFrom = b.cfg.Clock.Now() + b.cfg.Term
+	}
+
+	return unbound, err
 }
 
 // endable reports whether a revoke ends the lease. An end fact already says who took or ended it, so a

@@ -99,8 +99,11 @@ func (sm *SignInManager) removeLocked(pa *pendingAction) {
 // A backward step of the clock can leave an expired one behind a newer one. It stays until it reaches that
 // end, and is refused if it is used.
 func (sm *SignInManager) pruneLocked() {
-	for el := sm.order.Front(); el != nil && sm.expired(pendingAt(el)); el = sm.order.Front() {
+	// The next entry is read before the removal, so a failed removal cannot repeat the loop.
+	for el := sm.order.Front(); el != nil && sm.expired(pendingAt(el)); {
+		next := el.Next()
 		sm.removeLocked(pendingAt(el))
+		el = next
 	}
 }
 
@@ -149,7 +152,8 @@ func (sm *SignInManager) StartAction(action string) (authURL string, err error) 
 
 	sm.pruneLocked()
 
-	for sm.order.Len() >= sm.broker.cfg.Limits.UnfinishedSignIns {
+	// Every sign-in is added here, under this lock, so one eviction is enough to stay at the cap.
+	if sm.order.Len() >= sm.broker.cfg.Limits.UnfinishedSignIns {
 		sm.evictLocked()
 	}
 

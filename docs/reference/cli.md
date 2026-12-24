@@ -195,7 +195,7 @@ them. See [Running the broker](../operations/broker.md) and [Users and access](.
 nitipan broker pending                         # list unapproved labels, waiting approvals, and admissions
 nitipan broker approve <label> <fingerprint>   # pin the key, bind the label to the broker owner
 nitipan broker approve <fingerprint>           # approve a machine by its key, before or after it registers
-nitipan broker admit-machine <fingerprint>     # let a machine register past the unapproved limits
+nitipan broker admit-machine <fingerprint>     # let a machine register past the label cap and the registration limits
 nitipan broker withdraw <fingerprint>          # remove a waiting approval or admission
 nitipan broker forget <label>                  # unpin a label whose machine was reinstalled
 nitipan broker delete <label>                  # remove a forgotten label, with its mail, leases, and delegations

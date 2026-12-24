@@ -161,8 +161,9 @@ The broker keeps the machine ID and uid of a deleted label, so no other machine 
 register again. It is then a new, unapproved label with no binding and no delegation. A delegation cannot be granted to
 the label before it registers.
 
-To let a different machine have the label, run `delete` again while the label is deleted and its machine has not
-registered again. It removes what was kept. Do this only when you are sure the old machine is gone.
+To let a different machine have the label, run `delete` again while the broker holds only what the first delete kept.
+That is so until the old machine registers again. It is also so after a label it registered again has expired or been
+evicted. The second delete removes what was kept. Do this only when you are sure the old machine is gone.
 
 The command needs a broker as new as the command. An older one answers that it does not know the command.
 

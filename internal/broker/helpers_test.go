@@ -263,6 +263,14 @@ func (h *harness) pass(d time.Duration) {
 	h.wall.Set(h.wall.Now().Add(d))
 }
 
+// lapse lets every live lease run out its term.
+func (h *harness) lapse() {
+	h.t.Helper()
+
+	h.pass(2 * testTerm)
+	h.b.Sweep()
+}
+
 // pastGrace moves past the grace that follows a start or a wake, so labels may expire and be evicted.
 func (h *harness) pastGrace() {
 	h.pass(testTerm + time.Second)

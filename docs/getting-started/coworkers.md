@@ -184,7 +184,9 @@ The command refuses when:
   `nitipan node rekey`, and approve the new key.
 
 `nitipan broker cross-user false` turns the features off again. Bob's bindings, leases, delegations, and grants stay as
-they are for when you turn them back on.
+they are for when you turn them back on. His lapsed leases are not dropped meanwhile, however long that is. After you
+turn the features on, his node has one lease term to reach the broker. A machine that stays out of contact past that,
+and for more than 30 days in all, loses its lapsed leases.
 
 ## 8. Share a lease
 

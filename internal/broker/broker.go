@@ -152,6 +152,10 @@ type Broker struct {
 	dl         map[string]time.Duration
 	graceUntil time.Duration
 
+	// unseenFrom is when lapsed leases may be dropped again after cross-user features came back on. It is
+	// kept in memory, since a restart starts the grace above.
+	unseenFrom time.Duration
+
 	// lastMono and lastAwake are the two clocks at the last sweep, and lastSave is when the sweeper last
 	// wrote last-contact times.
 	lastMono, lastAwake, lastSave time.Duration
@@ -206,6 +210,9 @@ type nodeState struct {
 type queued struct {
 	seq   int
 	event wire.Event
+
+	// lease is the lease a lease event carries the state of, and empty for every other event.
+	lease string
 }
 
 type streamState struct {
