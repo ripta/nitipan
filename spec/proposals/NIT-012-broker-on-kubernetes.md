@@ -12,6 +12,8 @@
 
 - NIT-004 — "An --insecure flag allows any listen address" adds an exception to its refusal of a public or wildcard
   address without TLS
+- NIT-004 — "The Linux volume check allows known local filesystems" changes its volume rule. Its M1 built a check off
+  macOS that always fails
 
 ## Summary
 
@@ -146,9 +148,10 @@ None.
 
 ## Risks
 
-- **A public ingress exposes open registration** — likelihood: low, impact: medium. An unapproved host can grow the store
-  without bound. See `spec/bugs/20261220-registration-grows-store-without-bound.md`.
-  Mitigation: the docs say to keep the ingress on a private network until NIT-011 fixes it.
+- **A public ingress exposes open registration** — likelihood: low, impact: medium. Any host that reaches the broker can
+  register a node and start a sign-in. NIT-011 bounds what an unapproved host can store and how often it may write, but
+  it does not keep that host out. Amended 2026-12-23; see Decision Log.
+  Mitigation: the docs say to keep the ingress on a private network.
 - **Someone passes `--insecure` with no TLS in front** — likelihood: low, impact: medium. Node credentials then cross
   the network in the clear.
   Mitigation: the flag is off by default, its name says what it does, and the broker logs a warning at start.
@@ -156,11 +159,11 @@ None.
   on every pod address without TLS, so a pod in another namespace reaches open registration and node traffic past any
   ingress allowlist.
   Mitigation: the docs say to admit only the ingress controller to the broker's pods with a NetworkPolicy.
-- **The registration mitigation leans on NIT-011, which is still in design** — likelihood: medium, impact: low.
-  NIT-011 adds a `trusted_proxies` broker setting so that its rate limits see each node's address behind an ingress.
-  Without it, every node behind this ingress shares one allowance. NIT-011's design can still shift.
-  Accepted: the docs' advice to keep the ingress on a private network stands on its own, whatever NIT-011 decides.
-  The M3 docs name the ingress in `trusted_proxies` once the broker has that setting.
+- **The rate limits behind an ingress depend on `trusted_proxies`** — likelihood: medium, impact: low. NIT-011 added the
+  broker setting so that its rate limits see each node's address behind an ingress. When the list misses a hop, every
+  node behind this ingress shares one allowance. Amended 2026-12-23; see Decision Log.
+  Accepted: the docs' advice to keep the ingress on a private network stands on its own. The Kubernetes docs say to set
+  `trusted_proxies` to every hop.
 - **An upgrade cannot be rolled back without a backup** — likelihood: medium, impact: medium. A newer broker stamps the
   store with its own version as it opens it, and an older broker refuses that store. This is a one-way door on every
   upgrade that changes the store's version.
@@ -234,7 +237,7 @@ Amended 2026-12-23; see Decision Log.
 
 ### M3: Kustomize base and docs
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 Amended 2026-12-23; see Decision Log.
 
@@ -250,6 +253,26 @@ Amended 2026-12-23; see Decision Log.
 - When the broker has NIT-011's `trusted_proxies` setting, the Kubernetes docs set it to every proxy hop in front of the
   broker, such as both the front end and the load balancer of GKE's HTTP(S) load balancer. A missing hop counts every
   node as one source
+
+**As built:**
+
+- The base is at `deploy/kustomize/base`, and the Kubernetes guide is `docs/operations/kubernetes.md`. `make render`
+  builds the base with Kustomize v5.8.3, and `make ci` runs it.
+- A Go test holds the base to the Dockerfile's uid and gid, to a neutral image name, and to a config the broker loads.
+- No manifest or command in the guide has run against a cluster. The guide says so.
+- The first drafts of the guide's overlay examples built with Kustomize. The internal load balancer's ingress and the
+  Service annotations were written after that, and have not been built. Nothing checks any example against the
+  Kubernetes or GKE schemas.
+- M4 is the first test of these assumptions:
+  - the config Secret's mode 0440 is readable by the broker, because `fsGroup` gives a Secret's files that group
+  - the single-file mount leaves the config directory owned by the broker's user
+  - GKE's HTTP(S) load balancer passes the node's stream once the backend service timeout is raised
+  - the `gce-internal` class annotation creates the internal load balancer
+  - the NEG annotation gives the ClusterIP Service container-native load balancing
+  - the proxies connect from the proxy-only subnet, and the health checks from `35.191.0.0/16`
+  - Cloud Build's `make ci` step can install Kustomize and render inside the guessed 1800 s timeout
+- The `trusted_proxies` check applied, since NIT-011 is implemented.
+- The base's location, its test, the Kustomize version, and the Secret's shape are best guesses. See Decision Log.
 
 ### M4: Live checks
 
@@ -368,6 +391,25 @@ The checks that need a Cloud Build run or the user's cluster.
   median on the development machine, and the build also compiles the lint tool and the image. Recompute it after the first successful build.
 - 2026-12-23 (run best guess): The build config is written for triggers only. A build submitted by hand has no commit SHA
   to tag the image with, and has no pull request number.
+- 2026-12-23 (run best guess): The risk "A public ingress exposes open registration" was stale, since NIT-011 is
+  implemented and the bug it named is fixed. It said: "**A public ingress exposes open registration** — likelihood: low,
+  impact: medium. An unapproved host can grow the store without bound. See
+  `spec/bugs/20261220-registration-grows-store-without-bound.md`. Mitigation: the docs say to keep the ingress on a
+  private network until NIT-011 fixes it." The advice to keep the ingress private stays.
+- 2026-12-23 (run best guess): The second NIT-011 risk was stale for the same reason. It said: "**The registration
+  mitigation leans on NIT-011, which is still in design** — likelihood: medium, impact: low. NIT-011 adds a
+  `trusted_proxies` broker setting so that its rate limits see each node's address behind an ingress. Without it, every
+  node behind this ingress shares one allowance. NIT-011's design can still shift. Accepted: the docs' advice to keep the
+  ingress on a private network stands on its own, whatever NIT-011 decides. The M3 docs name the ingress in
+  `trusted_proxies` once the broker has that setting."
+- 2026-12-23 (run best guess): The base is at `deploy/kustomize/base`, and its test at `deploy/deploy_test.go`. The test
+  reads lines and not YAML, so that the module gains no dependency.
+- 2026-12-23 (run best guess): `bin/kustomize` is a new pinned wrapper at v5.8.3, the newest v5 release. `make ci` runs
+  it through `make render`.
+- 2026-12-23 (run best guess): The config is a generated Secret whose name carries a content hash. An overlay replaces
+  the whole `broker.json` with `behavior: replace`. The file mounts alone at mode 0440.
+- 2026-12-23 (run best guess): The pod sets `runAsGroup` beside `runAsUser` and `fsGroup`, so that its primary group does
+  not depend on the runtime. The claim asks for 1 GiB and names no storage class.
 
 ## References
 

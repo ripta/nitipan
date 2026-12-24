@@ -149,7 +149,8 @@ Three more arguments do other jobs:
 - `setup git --install <checkout>` installs the git hooks, and `setup git --uninstall <checkout>` removes them. See
   [Git hooks and fence marks](git-hooks.md)
 - `setup node` prints the LaunchAgent that runs the per-user node, with the `launchctl` command that loads it
-- `setup broker` prints the LaunchAgent that runs the broker, with the `launchctl` command that loads it
+- `setup broker` prints the LaunchAgent that runs the broker, with the `launchctl` command that loads it. To run the
+  broker on Kubernetes instead, see [Running the broker on Kubernetes](../operations/kubernetes.md)
 
 `setup node` and `setup broker` write nothing.
 
@@ -187,9 +188,11 @@ flags.
 
 ## Broker host
 
-`nitipan broker` with no subcommand runs the broker. launchd runs it, from the LaunchAgent that `setup broker` prints.
-It reads `~/.config/nitipan/broker.json`. The subcommands run on the broker host only. No node or network path reaches
-them. See [Running the broker](../operations/broker.md) and [Users and access](../operations/users-and-access.md).
+`nitipan broker` with no subcommand runs the broker. launchd runs it, from the LaunchAgent that `setup broker` prints,
+or a [Kubernetes pod](../operations/kubernetes.md) does. It reads `~/.config/nitipan/broker.json`. The subcommands run
+on the broker host only, which on Kubernetes is the broker's pod. No node reaches them, and the broker opens no network
+port for them. On Kubernetes, `kubectl exec` reaches them through the API server. See
+[Running the broker](../operations/broker.md) and [Users and access](../operations/users-and-access.md).
 
 `nitipan broker --insecure` lets the broker listen on any address without a certificate, and logs a warning at start.
 Use it only when something in front of the broker terminates TLS, and nothing else can reach the broker's port. See

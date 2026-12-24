@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nitipan-broker
+  labels:
+    app.kubernetes.io/name: nitipan-broker
+spec:
+  # The store takes one broker. A StatefulSet stops the old pod before it starts the new one.
+  replicas: 1
+  serviceName: nitipan-broker
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nitipan-broker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nitipan-broker
+    spec:
+      # The image's user and group, which the Dockerfile sets. fsGroup lets that group write the volume
+      # and read the config.
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        # Changing every file on each mount would open the store's directory to its group, and the
+        # broker refuses that.
+        fsGroupChangePolicy: OnRootMismatch
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: broker
+          # A neutral name. Each deployment sets the registry path and tag with Kustomize images:.
+          image: nitipan
+          args: ["broker", "--insecure"]
+          ports:
+            - name: http
+              containerPort: 8443
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # One file, so that its directory stays the image's and belongs to the broker's user.
+            - name: config
+              mountPath: /home/nitipan/.config/nitipan/broker.json
+              subPath: broker.json
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: nitipan-broker-config
+            # root owns the file, and the broker reads it through its group.
+            defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

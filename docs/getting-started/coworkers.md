@@ -8,6 +8,9 @@ It assumes your broker and nodes already work. See [Going multi-machine](broker-
 each step, see [Broker authentication](../reference/broker-auth.md) and
 [Users and access](../operations/users-and-access.md).
 
+The broker steps below are for a broker under launchd. A broker on Kubernetes needs more to turn cross-user features
+on. See [Cross-user features](../operations/kubernetes.md#cross-user-features).
+
 ## 1. Check the broker's transport
 
 Cross-user features need the broker's own listener on a loopback address, or serving TLS itself. A broker with

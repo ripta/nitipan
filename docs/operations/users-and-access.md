@@ -9,7 +9,11 @@ on and off, offboard a user, and end a lease. For what users, bindings, reach, d
 
 Every command here is a subcommand of `nitipan broker`. Run them on the broker host, as the OS user the broker runs as,
 while the broker runs. They talk to the broker over its admin socket, `admin.sock` in the store's directory. The broker
-accepts a connection there only from its own OS user. No node and no network path reaches them.
+accepts a connection there only from its own OS user. No node reaches them, and the broker opens no network port for
+them.
+
+For a broker on Kubernetes, the broker host is its pod. Run them with [`kubectl exec`](kubernetes.md#admin-commands),
+which goes through the API server. Whoever may exec into the pod can run them.
 
 The commands find the socket by reading `~/.config/nitipan/broker.json`, so that file must load for them too. When the
 socket cannot be reached, the error says to run the command on the broker host, as the broker's OS user, with the broker

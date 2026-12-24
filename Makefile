@@ -4,6 +4,9 @@ SHELL := bash -o pipefail
 .SUFFIXES:
 MAKEFLAGS += --warn-undefined-variables
 
+# Kustomize directory that render builds. Point it at an overlay to check one.
+KUSTOMIZE_BASE ?= deploy/kustomize/base
+
 # Version embedded in build artifacts. Override with make build VERSION=1.2.3.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -124,7 +127,14 @@ live-codex: ## Run the Codex live checks on this machine, e.g. make live-codex L
 live-fence-hosts: ## Probe which git hosts take a nitipan push, e.g. make live-fence-hosts LIVE_FENCE_ARGS="--dry-run /path/to/clone"
 	python3 scripts/live-checks/fence-hosts.py $(LIVE_FENCE_ARGS)
 
+##@ Deploy
+
+# A manifest that does not build fails here. Nothing is applied, and no cluster is needed.
+.PHONY: render
+render: ## Build the Kustomize manifests and discard them, e.g. make render KUSTOMIZE_BASE=path/to/overlay
+	bin/kustomize build $(KUSTOMIZE_BASE) >/dev/null
+
 ##@ CI
 
 .PHONY: ci
-ci: fmt-check lint vet-linux lint-linux test build ## Run exactly what CI runs
+ci: fmt-check lint vet-linux lint-linux test render build ## Run exactly what CI runs

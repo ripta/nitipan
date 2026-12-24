@@ -1,7 +1,8 @@
 # Running the broker
 
 The broker coordinates leases and mail across machines. One broker serves every node. This guide covers how to run it
-under launchd, its config file, its store, and how to back it up, restore it, and upgrade it.
+under launchd, its config file, its store, and how to back it up, restore it, and upgrade it. To run it on Kubernetes,
+see [Running the broker on Kubernetes](kubernetes.md). The config, the store, and the limits here apply there too.
 
 For the first-time walkthrough, see [Going multi-machine](../getting-started/broker-and-nodes.md). For what the broker's
 users, bindings, and grants mean, see [Broker authentication](../reference/broker-auth.md). The broker-host commands
@@ -10,7 +11,7 @@ are in [Users and access](users-and-access.md).
 ## How the broker runs
 
 `nitipan broker` runs the broker in the foreground. It reads `~/.config/nitipan/broker.json`, opens its store, and
-serves until it gets `SIGINT` or `SIGTERM`. It is meant to run under launchd, not by hand.
+serves until it gets `SIGINT` or `SIGTERM`. It is meant to run under launchd or in the Kubernetes pod, not by hand.
 
 The broker runs on one host that every machine can reach. Run it on a host of your own, never a hosted relay.
 
@@ -62,6 +63,9 @@ socket. The broker accepts a connection on it only from its own OS user. Approvi
 acts that hand out authority. They count as proof of the person's choice only because no agent session can run them.
 An agent session running as the broker's OS user on the broker host could approve its own machine.
 [ADR-08](../../spec/adrs/ADR-08-broker-authority-needs-a-proof-no-session-can-make.md) records this decision.
+
+On Kubernetes, `kubectl exec` into the broker's pod is access to the broker host. No agent session may read the
+kubeconfig that can exec into that pod.
 
 ## Unapproved, for a label and for a node
 
@@ -236,11 +240,12 @@ fencing token counter, the seen labels, each label's pinned key, queued mail, an
 grants.
 
 The default path is `~/Library/Application Support/nitipan/broker.json`. It shares a base name with the config file in
-`~/.config/nitipan`, but the two are different files.
+`~/.config/nitipan`, but the two are different files. The default is a macOS path, so a broker on Linux must set
+`store`.
 
 Each change is written through a temp file, `fsync`, `rename`, and a directory sync before the broker answers. A failed
-write is fatal. The broker exits, and launchd restarts it from the file on disk. At start, the broker removes its own
-leftover temp file.
+write is fatal. The broker exits, and launchd or Kubernetes restarts it from the file on disk. At start, the broker
+removes its own leftover temp file.
 
 Files beside the store:
 
@@ -269,6 +274,13 @@ home directory: `~/Dropbox`, `~/Google Drive`, `~/OneDrive*`, `~/iCloud Drive`, 
 The check matches by path only. A sync tool pointed at an arbitrary folder is not detected. Neither is iCloud's
 Desktop and Documents sync. Do not put the store in `~/Desktop` or `~/Documents` when that sync is on.
 
+On Linux, the broker reads the filesystem type of the store's directory. It allows ext2, ext3, ext4, XFS, and Btrfs.
+It refuses every other type, such as NFS, CephFS, overlay, and tmpfs:
+
+```
+/data/nitipan is on overlay, and the store needs ext4, XFS, or Btrfs: store path is not on a local volume
+```
+
 ### One broker per store
 
 The broker takes an exclusive flock on `broker.json.lock`. A second broker on the same store fails at once:
@@ -286,14 +298,16 @@ The admin socket is `admin.sock` in the store's directory. The broker creates it
 - The store's directory must be owned by the broker's OS user, with no access for group or others. Otherwise the broker
   stops with an error that says to fix it with `chmod 700`.
 - A file at the socket path that is not a socket stops the broker. The broker removes a stale socket itself.
-- A unix socket path holds at most 103 bytes on macOS. A store in a deeply nested directory is refused with an error
-  that says to use a shorter directory.
+- A unix socket path holds at most 103 bytes on macOS and 107 on Linux. A store in a deeply nested directory is refused
+  with an error that says to use a shorter directory.
 - The broker checks the peer's uid on every connection. A connection from any other OS user is closed and logged.
 
 The broker-host commands find the socket by reading the same `broker.json` config, so they must run as the broker's OS
 user. When they cannot reach it, the error says to run on the broker host, as that OS user, with the broker running.
+On Kubernetes, run them in the pod with [`kubectl exec`](kubernetes.md#admin-commands).
 
-No node route and no network path reaches the admin socket.
+No node route reaches the admin socket, and the broker opens no network port for it. On Kubernetes, `kubectl exec` runs
+the commands inside the pod, through the API server. Whoever may exec into the pod can use the socket.
 
 ## Upgrading the store to 2.0
 
@@ -507,6 +521,10 @@ is locked out, for as long as the flood goes on.
 
 ## Backup and restore
 
+The paths and commands here are for a broker under launchd. For a broker on Kubernetes, see
+[Backing up](kubernetes.md#backing-up) and [Restoring](kubernetes.md#restoring). What a restore does, below, holds for
+both.
+
 ### What to back up
 
 Back up these files from the broker host:
@@ -583,8 +601,10 @@ never removed automatically.
 
 ## Upgrading the broker binary
 
-The broker does not watch its own executable. Unlike the node, it keeps running the old binary after `make install`.
-Restart it to run the new one:
+On Kubernetes, a new image tag restarts the broker. See [Upgrading](kubernetes.md#upgrading).
+
+Under launchd, the broker does not watch its own executable. Unlike the node, it keeps running the old binary after
+`make install`. Restart it to run the new one:
 
 ```sh
 make install
@@ -603,6 +623,7 @@ newer than the broker reports "broker too old" for calls the broker does not ser
 
 ## Logs
 
-The broker logs to `~/Library/Logs/nitipan/broker.log` in Go's `slog` text format. It logs each node registration with
-the node's label, uid, version, and whether it used HTTPS. It also logs refused admin socket connections and store
+The broker logs to standard error in Go's `slog` text format. The LaunchAgent sends that to
+`~/Library/Logs/nitipan/broker.log`. On Kubernetes, read it with `kubectl logs`. The broker logs each node registration
+with the node's label, uid, version, and whether it used HTTPS. It also logs refused admin socket connections and store
 errors.

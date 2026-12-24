@@ -33,13 +33,31 @@ Several errors in this guide have no status of their own and exit 1. They includ
 
 | Source            | Where                                                                                 |
 | ----------------- | ------------------------------------------------------------------------------------- |
-| The broker        | `~/Library/Logs/nitipan/broker.log` on the broker host, in `slog` text format.        |
+| The broker        | `~/Library/Logs/nitipan/broker.log` on the broker host, in `slog` text format. On Kubernetes, `kubectl logs`. |
 | The node          | `~/Library/Logs/nitipan/node.log` on each machine. Warnings start with `nitipan: node:`. |
 | A command         | Its own standard error.                                                               |
 | A git hook        | The standard error of the git command that ran it.                                    |
 
 The LaunchAgents write these log paths. Their directory must exist before you load a LaunchAgent, so run
 `mkdir -p ~/Library/Logs/nitipan` first. See [Running the broker](broker.md) and [Running nodes](nodes.md).
+
+## The broker refuses its store directory
+
+```
+nitipan: serving: /data/nitipan is accessible to others (mode 0770). Fix it with chmod 700
+```
+
+The directory that holds the store must be closed to group and others. Run `chmod 700` on it. On Kubernetes, the pod
+does not stay up, so see [A store directory open to its group](kubernetes.md#a-store-directory-open-to-its-group).
+
+## The broker refuses the store's volume
+
+```
+nitipan: /data/nitipan is on overlay, and the store needs ext4, XFS, or Btrfs: store path is not on a local volume
+```
+
+The store is on a filesystem that the broker does not accept, or on a network share or a synced folder. Move the store
+to a local volume. See [Where the store may live](broker.md#where-the-store-may-live).
 
 ## The state lock stays busy
 

@@ -51,8 +51,8 @@ func (a *app) brokerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "broker",
 		Short: "Run the lease broker",
-		Long: `Run the broker that nodes on several machines connect to. launchd runs it. nitipan setup broker
-prints the LaunchAgent. The broker reads ~/.config/nitipan/broker.json.`,
+		Long: `Run the broker that nodes on several machines connect to. launchd or a Kubernetes pod runs it.
+nitipan setup broker prints the LaunchAgent. The broker reads ~/.config/nitipan/broker.json.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			insecure, _ := cmd.Flags().GetBool("insecure")
