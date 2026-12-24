@@ -321,6 +321,9 @@ mail. Once cross-user features are on, an unbound label is refused for leases an
 2. The coworker opens `https://broker.example.com:8443/signin`, chooses "Bind a Label", and signs in. The broker records
    a pending admission and shows "Your sign-in was recorded. Ask the broker owner to admit you." The page also shows
    their issuer, `sub`, and email.
+
+   Behind an ingress, such as on Kubernetes, use the ingress's URL, `https://broker.example.com`, with no `:8443`.
+
 3. On the broker host, find the coworker and admit them:
 
    ```sh

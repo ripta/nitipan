@@ -3,6 +3,7 @@
 package deploy_test
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 const (
 	baseDir    = "kustomize/base"
 	dockerfile = "../Dockerfile"
+	buildFile  = "../cloudbuild.yaml"
 )
 
 type idTest struct {
@@ -139,6 +141,65 @@ func TestBaseConfigLoads(t *testing.T) {
 
 	if !below {
 		t.Errorf("store %q is not one directory below a mount in %q", cfg.Store, mounts)
+	}
+}
+
+// The build's start test carries its own copy of the base's config and arguments. A copy that drifts
+// would start-test a broker that no deployment runs. This reads the two lines that state them, and
+// cannot show that the build passes.
+func TestStartTestMatchesBase(t *testing.T) {
+	build := readFile(t, buildFile)
+
+	var baseConfig, buildConfig config.Broker
+
+	decodeJSON(t, readFile(t, filepath.Join(baseDir, config.BrokerFile)), &baseConfig)
+	decodeJSON(t, onlyMatch(t, build, `(?m)^\s*echo '(\{.*\})' >/tmp/broker\.json$`), &buildConfig)
+
+	if buildConfig.Listen != baseConfig.Listen {
+		t.Errorf("the start test listens on %q, and the base on %q", buildConfig.Listen, baseConfig.Listen)
+	}
+
+	if buildConfig.Store != baseConfig.Store {
+		t.Errorf("the start test's store is %q, and the base's is %q", buildConfig.Store, baseConfig.Store)
+	}
+
+	var baseArgs []string
+
+	decodeJSON(t, onlyMatch(t, baseManifests(t), `(?m)^[ \t-]*args:[ \t]*(\[.*\])`), &baseArgs)
+
+	buildArgs := strings.Fields(onlyMatch(t, build, `(?m)^\s*docker create .*"\$\$IMAGE" (.+)$`))
+	if !slices.Equal(buildArgs, baseArgs) {
+		t.Errorf("the start test runs %q, and the base runs %q", buildArgs, baseArgs)
+	}
+
+	_, port, err := net.SplitHostPort(baseConfig.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if probed := onlyMatch(t, build, `http://127\.0\.0\.1:(\d+)/healthz`); probed != port {
+		t.Errorf("the start test probes port %s, and the base listens on port %s", probed, port)
+	}
+}
+
+// onlyMatch returns what pattern captures in text. It fails unless there is exactly one match, so that a
+// reworded line cannot pass unchecked.
+func onlyMatch(t *testing.T, text, pattern string) string {
+	t.Helper()
+
+	found := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
+	if len(found) != 1 {
+		t.Fatalf("%d lines match %s, want 1", len(found), pattern)
+	}
+
+	return found[0][1]
+}
+
+func decodeJSON(t *testing.T, data string, into any) {
+	t.Helper()
+
+	if err := json.Unmarshal([]byte(data), into); err != nil {
+		t.Fatalf("decoding %q: %v", data, err)
 	}
 }
 

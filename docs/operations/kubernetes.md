@@ -201,6 +201,28 @@ The listener is plain HTTP on a wildcard address, so [cross-user features](users
 `--insecure` does not change that. Turning them on takes a certificate on the broker and an ingress that re-encrypts.
 An overlay then mounts the certificate and key, sets `cert_file` and `key_file`, and changes the three probes to HTTPS.
 
+A store that already has the features on keeps them on. The broker checks its listener only when they are turned on. So
+a [store moved from a Mac](#restoring) can run them behind this plain hop. Either meet the rule above, or turn them off:
+
+```sh
+kubectl -n nitipan exec nitipan-broker-0 -- nitipan broker cross-user false
+```
+
+[Turn cross-user features off](users-and-access.md#turn-cross-user-features-off) says what that does to coworkers.
+
+A node sends its key with its requests. While the broker listens in plain HTTP, that key crosses the hop from the
+ingress to the pod in the clear. The broker marks a key from what its node reports, and a node behind a TLS ingress
+reports HTTPS. So `nitipan broker cross-user true` does not refuse such a key, and does not name its label.
+
+Replace each key that a node used while the broker listened in plain HTTP. Do it once the broker serves TLS and the
+ingress re-encrypts, since a new key sent any earlier crosses in the clear too. Do it before you turn the features on. A
+store that already has them on needs it too. For each such machine:
+
+1. Run `nitipan broker forget <label>` in the pod.
+2. On the machine, run `nitipan node rekey`, then restart the node. See
+   [Reinstalling a machine](nodes.md#reinstalling-a-machine).
+3. Approve the new key in the pod with `nitipan broker approve <label> <fingerprint>`, or bind it on the sign-in page.
+
 ## The ingress
 
 Keep the ingress on a private network. Any host that reaches the broker can register a node and start a sign-in. The
@@ -515,6 +537,16 @@ kubectl -n nitipan scale statefulset nitipan-broker --replicas=1
 In a rollback, apply the overlay with the old tag instead. That also sets the replica count back to one.
 
 The same steps move a broker from a Mac. Restore the Mac's store file into the claim, after one deploy has created it.
+
+A moved store keeps its cross-user setting. No command prints the setting, so read it from the store file:
+
+```sh
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("cross_user_enabled", False))' "$backup"
+```
+
+`True` means the broker will run with [cross-user features](#cross-user-features) on, behind the ingress's plain hop. To
+avoid that, run `nitipan broker cross-user false` on the Mac while its broker still runs. Then stop it, and copy the
+store file again.
 
 ## A store directory open to its group
 

@@ -3,7 +3,8 @@
 A lease on one machine stops only the sessions on that machine. To coordinate sessions across machines, you run one
 broker and one node per machine. The node mirrors its machine's leases to the broker and forwards the requests that
 sessions hand it. Both run under launchd. The broker can also
-[run on Kubernetes](../operations/kubernetes.md), in place of steps 1 to 3 below.
+[run on Kubernetes](../operations/kubernetes.md), in place of steps 1 to 3 below. Its URL is then the ingress's,
+`https://broker.example.com`, with no `:8443`.
 
 This walkthrough assumes you can already take local leases. See [Your first leases on one machine](local-leases.md).
 The examples use `broker.example.com` for the broker host, `nitipan-broker` for the broker's OS user, and `alice` for
@@ -87,6 +88,8 @@ Run one node for each OS user on a machine.
    ```json
    {"version": "1.0", "broker": "https://broker.example.com:8443"}
    ```
+
+   Behind an ingress, such as on Kubernetes, use the ingress's URL, `https://broker.example.com`, with no `:8443`.
 
    Add `"ca_file"` with the path of a PEM file when the broker's certificate comes from a private CA. Add `"proxy"` for
    an HTTP proxy. The node reads only this file, not the environment. You must own the file and its directory, and

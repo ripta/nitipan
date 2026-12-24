@@ -29,3 +29,7 @@ This is a design call:
 - Refuse to start, with an error that names both ways out. Nothing crosses the network in the clear, but the owner's own
   leases stop too
 - Start with cross-user features inactive until the listener qualifies, and log a warning
+
+As of 2026-12-23, `nitipan broker --insecure` also permits a wildcard or public listener with no certificate, where
+this file described only a private one. A store moved onto the Kubernetes base keeps the setting on, behind the plain
+hop from the ingress. `docs/operations/kubernetes.md` says how to turn it off.

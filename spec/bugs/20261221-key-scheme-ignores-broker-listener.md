@@ -30,3 +30,7 @@ Expected: the enable command refuses the key until it is replaced. By the trace,
 
 This is a design call. One option is to mark a key `http` at registration when the broker's own listener is neither
 loopback nor serving TLS, whatever the node reports.
+
+As of 2026-12-23, the Kubernetes base makes this setup the default one. The broker listens in plain HTTP on `0.0.0.0`
+with `--insecure`, and a TLS ingress sits in front of it. The enable command refuses to run on that listener, so the
+failure needs a later move to a certificate. `docs/operations/kubernetes.md` says to replace those keys by hand.

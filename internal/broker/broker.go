@@ -307,8 +307,8 @@ func New(cfg Config) *Broker {
 	return b
 }
 
-// Done is closed when a store write failed. The broker must then exit, and launchd restarts it from
-// the file on disk.
+// Done is closed when a store write failed. The broker must then exit, and its supervisor restarts it
+// from the file on disk.
 func (b *Broker) Done() <-chan struct{} {
 	return b.done
 }

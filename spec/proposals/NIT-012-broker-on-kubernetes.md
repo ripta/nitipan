@@ -14,6 +14,8 @@
   address without TLS
 - NIT-004 — "The Linux volume check allows known local filesystems" changes its volume rule. Its M1 built a check off
   macOS that always fails
+- NIT-004 — "The broker accepts a root-owned config file" changes its config rule. NIT-004 reads `broker.json` like the
+  node config, which refuses a file another user owns
 
 ## Summary
 
@@ -53,10 +55,9 @@ volume such as EBS or GCE Persistent Disk shows up as one of these. NFS, EFS, an
 overlay filesystem and tmpfs are refused too, since both lose the store with the pod.
 
 **Decided by:** new-proposal, 2026-12-20
-**Correctness fix:** the check admits the whole ext family, which is ext2, ext3, and ext4, and names it as such. The
-three report one magic number, `0xef53`, so `statfs` cannot admit ext4 and refuse the other two. Evidence: the
-`EXT2_SUPER_MAGIC`, `EXT3_SUPER_MAGIC`, and `EXT4_SUPER_MAGIC` constants in `golang.org/x/sys`. Applied by the
-work-queue run, 2026-12-23.
+**Correctness fix:** the check admits the whole ext family, which is ext2, ext3, and ext4. The three report one magic
+number, `0xef53`, so `statfs` cannot admit ext4 and refuse the other two. Evidence: the `EXT2_SUPER_MAGIC`,
+`EXT3_SUPER_MAGIC`, and `EXT4_SUPER_MAGIC` constants in `golang.org/x/sys`. Applied by the work-queue run, 2026-12-23.
 
 ### One replica with a persistent volume
 
@@ -410,6 +411,9 @@ The checks that need a Cloud Build run or the user's cluster.
   the whole `broker.json` with `behavior: replace`. The file mounts alone at mode 0440.
 - 2026-12-23 (run best guess): The pod sets `runAsGroup` beside `runAsUser` and `fsGroup`, so that its primary group does
   not depend on the runtime. The claim asks for 1 GiB and names no storage class.
+- 2026-12-23 (run best guess): The correctness fix line on "The Linux volume check allows known local filesystems" said
+  the check "names it as such". No message prints the family's name, since an admitted type returns no error. The words
+  are dropped.
 
 ## References
 

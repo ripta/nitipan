@@ -13,7 +13,12 @@ file that root owns, `nitipan broker --insecure` lets it listen on a public or w
 `GET /healthz` answers 200 without a key. M2 has landed: a Dockerfile, and a `cloudbuild.yaml` that runs `make ci`,
 builds the image, start-tests it, and pushes it from the main trigger only. M3 has landed: a Kustomize base, a
 Kubernetes guide at `docs/operations/kubernetes.md`, and fixes to the docs that said the broker runs only under
-launchd. The row review is next.
+launchd. The row review found no code defect, and its doc fixes have landed.
+
+M4, the live checks, has not started. It needs a push, a Cloud Build run, and a cluster, and only the user has those.
+So the queue row stays open, and the proposal stays `accepted`.
+
+Two open bugs reach further on Kubernetes than on a Mac. See "Row review".
 
 The base has rendered with kustomize, and nothing else about it has run. No cluster exists on the development machine.
 The guide's GKE details come from Google's documentation and have not been applied anywhere.
@@ -53,7 +58,7 @@ run. The Makefile has no `clean-oversized` target.
   rests on `runs.md` "Dependencies and Holds in a Run" in the coding standards. If the guess is wrong, the checks move
   back, and M1 to M3 are not `DONE` until a build and a cluster pass them.
 - **ext2, ext3, and ext4 are one family.** They share one magic number, so `statfs` cannot tell them apart. The check
-  admits all three and names the family.
+  admits all three. Its refusal message says "ext4", and never prints the family's name.
 - **Root may own the broker's config file, not its directory.** The proposal says "a root-owned config file".
 - **The image's uid and gid are 10001.** Nothing in the proposal names a number.
 - **The base lives at `deploy/kustomize/base`, and `kustomize` is a new pinned tool wrapper in `bin/`.**
@@ -308,6 +313,58 @@ Commit: "deploy: add a Kustomize base and a Kubernetes guide for the broker".
 - `make render` in the Cloud Build `CI` step, which compiles kustomize cold on every build, against the 1800 s
   timeout.
 
+## Row review
+
+Commit: "docs: correct the Kubernetes guide on cross-user features and node URLs".
+
+A fresh reviewer and a fresh `adr-impact` agent read the row's five commits as one change. The image, the base, the
+start test, and the broker changes fit together. Neither found a code defect or an ADR conflict. `proposals.py freeze`
+over the row's commits printed `[]`.
+
+### Two open bugs reach further on Kubernetes
+
+Both were traced through the code. Neither was reproduced, and neither is fixed here. Each bug file has a dated note.
+
+- **`spec/bugs/20261221-key-scheme-ignores-broker-listener.md`.** The base makes the bug's setup the default: a TLS
+  ingress in front of a plain listener. A node reports the scheme of its own URL, so its key is recorded as `https`
+  although it crossed the cluster network in the clear. Turning cross-user features on would then pass the check for
+  those keys. The guide now says so. It gives the steps that replace such a key: `broker forget`, `node rekey`, a node
+  restart, then approval. It says to do that only once the broker serves TLS and the ingress re-encrypts.
+- **`spec/bugs/20261220-cross-user-listener-unchecked-at-start.md`.** The bug described a private listener.
+  `--insecure` now permits a wildcard one. A store moved from a Mac with cross-user features on keeps them on, across
+  the plain hop. That behavior is the user's decision, and it stands. The guide said the features "do not turn on",
+  which was false for a moved store. It now says a moved store keeps its setting, and how to read it and turn it off.
+
+### Findings
+
+| Finding | Disposition |
+|---------|-------------|
+| The guide said cross-user features do not turn on behind the plain listener | Fixed, as above |
+| The guide's route to turning them on left out keys that crossed the plain hop | Fixed, as above |
+| `docs/getting-started/broker-and-nodes.md` sent a Kubernetes reader to a `node.json` URL with `:8443` | Fixed: behind an ingress the URL has no port |
+| `docs/operations/users-and-access.md` gave the sign-in URL with `:8443` | Fixed the same way. The implementer found it |
+| Impacts omitted that the broker accepts a root-owned config file, against NIT-004 | Fixed |
+| A comment in `internal/broker/broker.go` said "launchd restarts it" | Fixed |
+| The proposal's correctness-fix line said the volume check names the ext family | Fixed: the name is never printed |
+| Nothing tied the Cloud Build start test to the base | Fixed: `TestStartTestMatchesBase` compares the flag, the listen address, the store path, and the probe port |
+| `spec/bugs/20261220-cloud-build-skips-make-ci.md` quotes the Makefile's old `ci` line | Left: its dated note supersedes the quote |
+| Both bug files cite line numbers that have moved | Left: cosmetic |
+
+### Checks
+
+- `make ci`: pass on the final tree. Scope: the full suite.
+- `proposals.py check`: `[]`.
+- Red first for the new test, each by breaking `cloudbuild.yaml` and reverting: the flag, the listen port, the store
+  path, and the probe port.
+
+### For the user: who can reach broker authority on a cluster
+
+The guide keeps the proposal's rule: no agent session may read the kubeconfig that can exec into the pod. Both
+reviews noted that exec is not the only route on a cluster. A credential that can create a pod in the namespace can
+mount the claim, as the guide's own restore helper does. So can one that can write the config Secret, or push to the
+image repository. ADR-08 states the separation as a condition the operator keeps, so this is no conflict. The user
+returned the rule to its drafted text on 2026-12-21, so the run did not widen it.
+
 ## Status
 
-M1, M2, and M3 are committed. The row review is next. Nothing was pushed.
+M1, M2, and M3 are committed, with the row review's fixes. The final review is next. Nothing was pushed.
