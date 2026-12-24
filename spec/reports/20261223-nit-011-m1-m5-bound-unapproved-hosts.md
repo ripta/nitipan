@@ -8,15 +8,31 @@ nitipan on branch `develop`.
 
 ## Summary
 
-The run is in progress. M1 has landed: unapproved labels are capped at 500 and expire after 90 days idle, and the owner
+The run is done, and NIT-011 is `implemented`. Nothing was pushed. M1 has landed: unapproved labels are capped at 500 and expire after 90 days idle, and the owner
 can approve or admit a machine before it registers. M2 has landed: registrations from unapproved keys are limited per
 source and overall, the broker reads the source from trusted proxies, and a refused node pings instead of registering
 again. M3 has landed: claims and stored results have size limits, and a machine nobody approved is held to counts, a
 byte budget, and a write rate. M4 has landed: `nitipan broker delete` removes a forgotten label for good. M5 has landed:
-pending admissions and unfinished sign-ins are capped and expire. The row review has landed its fixes. The final review
-remains.
+pending admissions and unfinished sign-ins are capped and expire. The row review and the final review have landed their
+fixes.
+
+After the run, at the user's request, `develop` was rebased onto `main` and a snip commit was added at the tip. The
+rebase used the last-fetched `origin/main`, since local `main` was 21 commits behind it and a fetch was blocked by the
+sandbox. Fourteen older commits that had already landed dropped out. The tip's tree did not change. Seven commit bodies
+of this run were reworded in the same pass, to stop opening on the old behavior.
+
+Three changes narrow a decision the user made. Each is recorded as a correctness fix beside the decision, whose text is
+unchanged. They are applied, not open:
+
+- A label that holds a delegation is never expired or evicted. See "M1" and "Row review" below.
+- At the sign-in cap, a sign-in that has not finished is evicted first. See "M5" below.
+- The 30-day drop of lapsed leases skips a machine refused because cross-user features are off. See "Row review" below.
 
 These guesses need the user's review first:
+
+- No reviewer read the node change in "broker: tell the holder when a break clears an end it never heard". It departs
+  from the coordinator's brief. An older node against the newer broker still gets "no record" in that window. See
+  "Final review" below.
 
 - A rollback to an older broker can free a deleted label in three ways, not one. In one of them, any machine can take
   the label at once. Keeping the label reserved across a rollback needs a design call. See "Row review" below.
@@ -34,9 +50,6 @@ These guesses need the user's review first:
   budget sets that. Approving the machine lifts it. See "M3" below.
 - A whole claim is limited to 32 KiB, for approved nodes too. A claim of about 320 submodules or 270 paths is refused.
   See "M3" below.
-
-- A label that holds a delegation is never expired or evicted, because ADR-08 lets only a proof revoke a delegation.
-  See "M1" below.
 - A node waits and pings on any `forbidden` refusal. The user's decision "An unpaired node pings instead of registering
   again" frames that as the cross-user-on case. The node cannot tell that refusal from the one for another user's
   label while the features are off. The decision's text is unchanged. See "M2" below.
@@ -644,7 +657,7 @@ Review findings:
 | Finding | Verdict | Disposition |
 |---------|---------|-------------|
 | No As built block recorded the coworker lease-drop fix | proposal | Fixed. M1's As built has the bullet |
-| Six commit bodies opened by narrating the old behavior | commit style | Fixed by rewording the unpushed commits. Trees, authors, and dates are unchanged |
+| Six commit bodies opened by narrating the old behavior | commit style | Fixed by rewording the unpushed commits, and the final-fix commit with them, seven in all. Trees, authors, and dates are unchanged |
 | Two sign-in tests pinned a state no input can reach | CONFIRMED by reading | Fixed. Both deleted |
 | The 30-day drop's event removal, and the owner's clear, had no test | note | Fixed. Two tests, each seen failing under its mutation |
 | A break from a lease's own node dropped an unsent "ended" event | note, then CONFIRMED by trace | Fixed in the node. See below |
