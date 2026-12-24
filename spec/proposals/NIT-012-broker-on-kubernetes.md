@@ -274,6 +274,10 @@ Amended 2026-12-23; see Decision Log.
   - Cloud Build's `make ci` step can install Kustomize and render inside the guessed 1800 s timeout
 - The `trusted_proxies` check applied, since NIT-011 is implemented.
 - The base's location, its test, the Kustomize version, and the Secret's shape are best guesses. See Decision Log.
+- The base widens [the listener bug](../bugs/20261220-cross-user-listener-unchecked-at-start.md), since its `--insecure`
+  wildcard listener lets a moved store run cross-user features over the plain hop from the ingress.
+- The base widens [the key scheme bug](../bugs/20261221-key-scheme-ignores-broker-listener.md), since it makes a TLS
+  proxy in front of a plain-HTTP broker the default setup.
 
 ### M4: Live checks
 

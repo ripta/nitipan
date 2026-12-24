@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -150,17 +151,15 @@ func TestBaseConfigLoads(t *testing.T) {
 func TestStartTestMatchesBase(t *testing.T) {
 	build := readFile(t, buildFile)
 
-	var baseConfig, buildConfig config.Broker
+	// The whole configs are compared, and as maps, since a typed decode drops a key it does not know.
+	var baseConfig, buildConfig map[string]any
 
-	decodeJSON(t, readFile(t, filepath.Join(baseDir, config.BrokerFile)), &baseConfig)
+	base := readFile(t, filepath.Join(baseDir, config.BrokerFile))
+	decodeJSON(t, base, &baseConfig)
 	decodeJSON(t, onlyMatch(t, build, `(?m)^\s*echo '(\{.*\})' >/tmp/broker\.json$`), &buildConfig)
 
-	if buildConfig.Listen != baseConfig.Listen {
-		t.Errorf("the start test listens on %q, and the base on %q", buildConfig.Listen, baseConfig.Listen)
-	}
-
-	if buildConfig.Store != baseConfig.Store {
-		t.Errorf("the start test's store is %q, and the base's is %q", buildConfig.Store, baseConfig.Store)
+	if !reflect.DeepEqual(buildConfig, baseConfig) {
+		t.Errorf("the start test's config is %v, and the base's is %v", buildConfig, baseConfig)
 	}
 
 	var baseArgs []string
@@ -172,7 +171,11 @@ func TestStartTestMatchesBase(t *testing.T) {
 		t.Errorf("the start test runs %q, and the base runs %q", buildArgs, baseArgs)
 	}
 
-	_, port, err := net.SplitHostPort(baseConfig.Listen)
+	var typed config.Broker
+
+	decodeJSON(t, base, &typed)
+
+	_, port, err := net.SplitHostPort(typed.Listen)
 	if err != nil {
 		t.Fatal(err)
 	}

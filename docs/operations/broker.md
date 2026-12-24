@@ -193,7 +193,8 @@ counts every machine behind the proxy as one source.
 | `ca_file`       | no       | A PEM file of certificate authorities for a self-hosted provider. Empty uses the system roots. |
 
 The broker serves its sign-in page at `/signin` and the provider's callback at `/callback`, on its main listener. Set
-`redirect_url` to the broker's public URL with the path `/callback`. Register the same URL with the provider.
+`redirect_url` to the broker's public URL with the path `/callback`. Register the same URL with the provider. Behind an
+ingress, such as on Kubernetes, the public URL is the ingress's, `https://broker.example.com`, with no `:8443`.
 
 The broker checks the `issuer` and `redirect_url` schemes and reads `ca_file` when it starts. A plain-HTTP issuer, a
 missing or plain-HTTP `redirect_url` off loopback, or an unreadable `ca_file` stops the broker. The broker fetches the

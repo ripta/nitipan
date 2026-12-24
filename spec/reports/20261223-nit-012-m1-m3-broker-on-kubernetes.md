@@ -365,6 +365,47 @@ mount the claim, as the guide's own restore helper does. So can one that can wri
 image repository. ADR-08 states the separation as a condition the operator keeps, so this is no conflict. The user
 returned the rule to its drafted text on 2026-12-21, so the run did not widen it.
 
+## Final review
+
+Commits: "spec: file the forget advice that takes over a coworker's machine", then "docs: send a coworker's machine to
+pairing after a forget".
+
+A fresh reviewer read all six commits, and made the ADR review. No ADR conflicts, and no decision earns an ADR.
+
+### Findings
+
+| Finding | Disposition |
+|---------|-------------|
+| The guide's key-replacement steps offered `broker approve` for any machine. For a coworker's machine that binds it to the owner, bounces its mail, and drops its delegations | Fixed in the guide and in five older passages that said the same |
+| The moved-store check came after the step that starts the broker | Fixed: the check reads the backup file before the restore |
+| `docs/getting-started/coworkers.md` gave sign-in and callback URLs with `:8443` | Fixed, and also in `docs/operations/nodes.md` and `docs/operations/broker.md` |
+| M3's As built did not link the two bugs the base widens | Fixed |
+| `TestStartTestMatchesBase` compared two fields | Fixed: it compares the whole config. Red with a `trusted_proxies` key added to the base |
+| The cross-user listener bug's fix options include refusing to start, against the user's 2026-12-21 decision | Fixed: its dated note quotes the decision |
+| One body line of the M1 commit message is 73 columns | Left: a reword would rewrite four later commits on the user's branch |
+
+### Bug found
+
+`spec/bugs/20261223-forget-advice-takes-over-a-coworkers-machine.md`, open. The broker's own output after
+`broker forget`, and three error messages, give the advice the docs gave. It predates this run. Traced, not run. The
+message fix has one answer. Whether `approve` should guard the takeover is a design call, so the bug is filed and
+not fixed.
+
+### Checks
+
+- `make ci`: pass on the final tree. Scope: the full suite.
+- `proposals.py check` and `freeze`: both `[]`.
+
+### For the user
+
+- The user's 2026-12-21 decision, that a moved store keeps its behavior, may also bear on two bug files' suggested
+  fixes. One is the second option in `spec/bugs/20261220-cross-user-listener-unchecked-at-start.md`, to start with
+  cross-user features inactive. The other is the fix in `spec/bugs/20261221-key-scheme-ignores-broker-listener.md`,
+  which marks a key by the broker's listener. Neither file was changed for this.
+- `docs/operations/mail.md` and `docs/getting-started/broker-and-nodes.md` still say forget, then approve. Both walk
+  through the owner's own machine, where that is right.
+
 ## Status
 
-M1, M2, and M3 are committed, with the row review's fixes. The final review is next. Nothing was pushed.
+M1, M2, and M3 are committed, with the fixes from the row review and the final review. M4 is left to the user. Nothing
+was pushed.

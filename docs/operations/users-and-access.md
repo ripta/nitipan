@@ -132,7 +132,8 @@ a later binding to a different user starts clean.
 
 Mail still queued for the label waits for its next approved key and is never handed to an unapproved one. Mail already
 stored on the machine and never read bounces to its senders without its body. The command prints the `approve` command
-to run once the new key arrives.
+to run once the new key arrives. Run it only for your own machine. A coworker binds theirs with `nitipan node pair`
+instead. See [Reinstalling a machine](nodes.md#reinstalling-a-machine).
 
 Use it after a machine is wiped or reinstalled, after its key may have leaked, or to clear a label that blocks
 cross-user features. Then follow "Reinstalling a machine" in [Running nodes](nodes.md).
@@ -371,8 +372,8 @@ The command refuses while any of these hold. Clear each one and run it again.
 | ---------------------------------------------------------- | ------------------------------------------------------------------ |
 | `no identity provider configured`                          | Add an `oidc` block to the broker config and restart the broker.    |
 | `listen address "..." requires TLS or a loopback address`  | Set both `cert_file` and `key_file`, or listen on `127.0.0.1` or `::1`, and restart. |
-| `label "..." reported plain HTTP under its current key`     | Forget the label, rekey its node, and approve the new key.          |
-| `label "..." never reported scheme`                        | Forget the label, upgrade the node's nitipan, rekey it, and approve the new key. |
+| `label "..." reported plain HTTP under its current key`     | Forget the label, rekey its node, and bind the new key, as below.   |
+| `label "..." never reported scheme`                        | Forget the label, upgrade the node's nitipan, rekey it, and bind the new key, as below. |
 | `the store's owner ID "..." names no user record`          | Restart the broker. It restores the owner's record when it opens the store. |
 
 The listener rule is about the broker's own listener. A private address is not enough without TLS. An ingress on another
@@ -387,7 +388,12 @@ it, and neither does approving the same key again. Only a new key clears it:
    first. Every key from store 1.x is one of these.
 3. On the machine, run `nitipan node rekey`, then restart the node so it registers the new key. See
    "Reinstalling a machine" in [Running nodes](nodes.md).
-4. Approve the new key with `nitipan broker approve <label> <fingerprint>`, or bind it on the sign-in page.
+4. Bind the new key. For your own machine, run `nitipan broker approve <label> <fingerprint>`. For a coworker's
+   machine, the coworker runs `nitipan node pair` on it and binds the label on the sign-in page with the printed code.
+
+Approving a coworker's machine takes it over. `approve` binds the label to you, the broker owner, and their machine then
+acts as yours. It also bounces the mail held for the label, drops every delegation to the label, and moves its leases to
+you. A second `forget` does not bring any of that back.
 
 A forgotten label has no current key, so it never blocks the command.
 

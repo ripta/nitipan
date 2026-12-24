@@ -221,7 +221,16 @@ store that already has them on needs it too. For each such machine:
 1. Run `nitipan broker forget <label>` in the pod.
 2. On the machine, run `nitipan node rekey`, then restart the node. See
    [Reinstalling a machine](nodes.md#reinstalling-a-machine).
-3. Approve the new key in the pod with `nitipan broker approve <label> <fingerprint>`, or bind it on the sign-in page.
+3. Bind the new key. The route depends on whose machine it is, as in step 4 of
+   [Reinstalling a machine](nodes.md#reinstalling-a-machine):
+
+   - For your own machine, run `nitipan broker approve <label> <fingerprint>` in the pod.
+   - For a coworker's machine, the coworker runs `nitipan node pair` on it. They then bind the label on the sign-in page
+     with the printed code.
+
+Approving a coworker's machine takes it over. `approve` binds the label to you, the broker owner, and their machine then
+acts as yours. It also bounces the mail held for the label, drops every delegation to the label, and moves its leases to
+you. A second `forget` does not bring any of that back.
 
 ## The ingress
 
@@ -503,6 +512,21 @@ Name the backup to restore:
 backup=<backup file>
 ```
 
+These steps also move a broker from a Mac. The backup is then the Mac's store file. Deploy once first, so that the claim
+exists.
+
+Check the file's cross-user setting before you write it into the claim. A moved store keeps the setting, and a backup
+can turn the features back on. No command prints the setting, so read it from the file:
+
+```sh
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("cross_user_enabled", False))' "$backup"
+```
+
+`True` means the broker will start with [cross-user features](#cross-user-features) on. The base's listener puts them
+behind the ingress's plain hop. To avoid that with a Mac's store, run `nitipan broker cross-user false` on the Mac while
+its broker still runs. Then stop it, and copy the store file again. With a backup from the cluster, turn the features
+off once the broker starts, as under [Cross-user features](#cross-user-features).
+
 Scale the StatefulSet to zero, then write the backup into the volume:
 
 ```sh
@@ -535,18 +559,6 @@ kubectl -n nitipan scale statefulset nitipan-broker --replicas=1
 ```
 
 In a rollback, apply the overlay with the old tag instead. That also sets the replica count back to one.
-
-The same steps move a broker from a Mac. Restore the Mac's store file into the claim, after one deploy has created it.
-
-A moved store keeps its cross-user setting. No command prints the setting, so read it from the store file:
-
-```sh
-python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("cross_user_enabled", False))' "$backup"
-```
-
-`True` means the broker will run with [cross-user features](#cross-user-features) on, behind the ingress's plain hop. To
-avoid that, run `nitipan broker cross-user false` on the Mac while its broker still runs. Then stop it, and copy the
-store file again.
 
 ## A store directory open to its group
 
