@@ -34,14 +34,18 @@
   this because it "lets the owner clear one that holds a squatter's machine ID". The release is general. The code
   releases any deleted label, one whose machine held authority included, and another machine may then take it. The docs
   and the collision error offer it as the way to free a label. See "Deleting a forgotten label"
-- ADR-05 P2, no carve-out: a rollback to an older broker drops the tombstone on that broker's first write. The newer
+- ADR-05 P2, no carve-out: a rollback to an older broker drops the tombstone on that broker's first write. The store
+  version stayed at 2.0, which is why an older broker can write the store at all. The newer
   broker cannot tell such a label from any other, so it has no way to keep it reserved. Three states lose the
   reservation. The minimal row alone holds until the same machine registers on the older broker, which the user's
   decision states as "until the same machine registers again". A row beside a tombstone, where the machine had already
-  registered again, becomes an ordinary unapproved row with no registration on the older broker. The newer broker can
-  then expire or evict it. A tombstone alone, where that row had already expired or been evicted, leaves nothing, and
-  any machine can take the label at once. Each such label held authority before the delete, so this breaks the first
-  entry's "An unapproved label never held authority" for it. Amended 2026-12-23; see Decision Log.
+  registered again and the label was not approved or forgotten again, becomes an ordinary unapproved row with no
+  registration on the older broker. The newer broker can then expire or evict it. A label that was approved or
+  forgotten again has a pin record, which keeps it reserved. A tombstone alone, where that row had already expired or
+  been evicted, leaves nothing, and any machine can take the label at once. A label that held authority before the
+  delete breaks the first entry's "An unapproved label never held authority". A label that was never approved, then
+  forgotten, then deleted, held none, since a forget accepts any label the broker knows. Amended 2026-12-23; see
+  Decision Log.
 
 ## Summary
 
@@ -660,6 +664,9 @@ Amended 2026-12-23; see Decision Log.
   a label nobody approved, and the delegation takes effect once the label is bound. ADR-08 lets only a proof remove
   it. See the Decision Log entry of 2026-12-23
 - A forget clears the label from every refused entry
+- Found and fixed: the 30-day drop removed the lapsed leases of a coworker's machine that the broker refused while
+  cross-user features were off. The drop now skips that label. It also waits one lease term after the features go from
+  off to on. See the Decision Log entry of 2026-12-23
 - This milestone added the tombstone field and its reader. M4 writes it. The broker refuses a colliding registration
   against a tombstone or a minimal row, and neither counts toward the cap
 - The older-broker check reads and rewrites the store as an older build would. No test runs an older binary
@@ -771,6 +778,8 @@ Amended 2026-12-23; see Decision Log.
 - Found and fixed: the queue of lease events had no bound for a node that never opens a stream. A newer state of a
   lease now replaces the queued one. A lapsed lease that is removed, and an end fact that its node removes, take their
   events with them
+- Found and fixed: a node's break that cleared its own end fact dropped the queued event while the node may not have
+  heard it. The node now tells the holder from the reply to the break
 - Removing a label also removes its nodes' stored results
 - The claim sizes are measured in the broker's tests. Two environment variables add checkouts and fixture repos
 - Found and fixed: a registration's node version had no length limit, and the broker logged it whole
@@ -1112,6 +1121,19 @@ Amended 2026-12-23; see Decision Log.
   an older broker, a different machine that derives the label is still refused". That holds in one of the three rollback
   states that "ADR Deviations" lists, the one where the minimal row is all that is left. A probe showed the other two
   lose the reservation.
+- 2026-12-23 (run best guess): Correction of fact in the third "ADR Deviations" entry. The reason now says that the
+  store version stayed at 2.0. The replaced lines said: - ADR-05 P2, no carve-out: a rollback to an older broker drops
+  the tombstone on that broker's first write. The newer
+- 2026-12-23 (run best guess): Correction of fact in the third "ADR Deviations" entry. A row beside a tombstone stays
+  reserved when the label was approved or forgotten again. Not every label in these states held authority, since a
+  forget accepts a label that was never approved. The replaced lines said: registered again, becomes an ordinary
+  unapproved row with no registration on the older broker. The newer broker can then expire or evict it. A tombstone
+  alone, where that row had already expired or been evicted, leaves nothing, and any machine can take the label at
+  once. Each such label held authority before the delete, so this breaks the first entry's "An unapproved label never
+  held authority" for it. Amended 2026-12-23; see Decision Log.
+- 2026-12-23 (run best guess): Correction of fact. The entry of this date on lease events said "only a taken or ended
+  lease writes a notice". A live state after a lapse writes one too. The replacement of a queued event relies on no
+  caller queuing a live lease.
 
 ## References
 

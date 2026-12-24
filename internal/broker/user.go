@@ -625,12 +625,14 @@ func (b *Broker) SetCrossUserEnabled(enable bool) ([]string, error) {
 		}
 	}
 
+	wasOn := d.CrossUserEnabled
+
 	err := b.commit(func(d *Data) error {
 		d.CrossUserEnabled = true
 
 		return nil
 	})
-	if err == nil {
+	if err == nil && !wasOn {
 		// A label refused until now could not make contact. Its node gets one term to do so before the
 		// drop of lapsed leases judges it again, the grace a start or a wake gives.
 		b.unseenFrom = b.cfg.Clock.Now() + b.cfg.Term

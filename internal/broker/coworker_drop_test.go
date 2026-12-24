@@ -90,3 +90,27 @@ func TestTheDropAppliesAgainATermAfterTheFeaturesComeBackOn(t *testing.T) {
 		t.Errorf("%d leases a term after the features came back, want the unseen one dropped", got)
 	}
 }
+
+// TestTurningTheFeaturesOnAgainDoesNotRestartTheWait catches a repeat of the enable command that puts off
+// the drop for every label.
+func TestTurningTheFeaturesOnAgainDoesNotRestartTheWait(t *testing.T) {
+	h := refusedCoworker(t)
+
+	enable := func() {
+		t.Helper()
+
+		if rec := h.enableCrossUser(); rec.Code/100 != 2 {
+			t.Fatalf("turning cross-user features on: %d %s", rec.Code, rec.Body)
+		}
+	}
+
+	enable()
+	h.pass(testTerm * 3 / 4)
+	enable()
+	h.pass(testTerm / 2)
+	h.b.Sweep()
+
+	if got := len(h.b.Leases()); got != 0 {
+		t.Errorf("%d leases past a term after the features came back, want the unseen one dropped", got)
+	}
+}

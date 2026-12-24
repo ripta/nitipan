@@ -172,6 +172,12 @@ func (n *Node) forwardBreak(ctx context.Context, req handoff.Request) (json.RawM
 		return nil, err
 	}
 
+	// A break of this node's own end fact clears it at the broker, which then has nothing left to send.
+	// The answer carries the fact, so the holder is told from here if it has not been.
+	if l := res.Lease; res.Code == wire.CodeBroken && l != nil && (l.State == wire.StateTaken || l.State == wire.StateEnded) {
+		n.onLease(*l, true)
+	}
+
 	return json.Marshal(res)
 }
 

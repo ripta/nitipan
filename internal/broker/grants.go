@@ -320,9 +320,11 @@ func (b *Broker) unseen(g *grant, wall time.Time) bool {
 // after this event, and the node orders them by revision.
 //
 // The new state replaces any the node has not acked for the same lease, so a node with no stream holds
-// one event for each lease. The node keeps the highest revision it is given, and writes a notice only
-// for a lease that was taken or ended, which is a lease's last state. The new event goes to the end of
-// the queue, since an open stream has passed the old one's place.
+// one event for each lease. That relies on no caller queuing a live lease: what is queued is lapsed,
+// taken, or ended. A lapsed state writes no notice at the node, and taken and ended are a lease's last
+// state, so no notice goes with a replaced event. A live state after a lapse does write one.
+//
+// The new event goes to the end of the queue, since an open stream has passed the old one's place.
 func (b *Broker) announceLocked(g *grant) {
 	key := g.nodeKey()
 
@@ -335,8 +337,9 @@ func (b *Broker) announceLocked(g *grant) {
 }
 
 // dropLeaseEventsLocked drops the queued states of leases the node has no more use for. It is called
-// where a lapsed lease is removed, and where the node itself removes an end fact. An end fact the broker
-// owner clears keeps its event, since the node may not have heard it.
+// where a lapsed lease is removed, and where the node itself removes an end fact, which the reply to
+// that call carries. An end fact the broker owner clears keeps its event, since the node may not have
+// heard it.
 func (b *Broker) dropLeaseEventsLocked(key NodeKey, ids ...string) {
 	ns, ok := b.nodes[key]
 	if !ok {

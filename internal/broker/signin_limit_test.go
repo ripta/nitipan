@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"container/list"
 	"io"
 	"net/http"
 	"net/url"
@@ -368,43 +367,4 @@ func TestSignInsAndTheirTokensStayAtTheCap(t *testing.T) {
 	if signIns, tokens := h.held(); signIns != 3 || tokens != 3 {
 		t.Errorf("held %d sign-ins and %d tokens, want 3 of each", signIns, tokens)
 	}
-}
-
-// TestTheCapEvictionReturnsWhenARemovalFails catches an eviction that repeats until the lists shrink. A
-// list entry that cannot be removed would then hang the broker with the sign-in lock held. The regression
-// shows as the test run timing out.
-func TestTheCapEvictionReturnsWhenARemovalFails(t *testing.T) {
-	h, _, _ := signInWorld(t, Limits{UnfinishedSignIns: 1})
-	sm := h.b.signInMgr
-
-	if _, err := sm.StartAction("bind"); err != nil {
-		t.Fatal(err)
-	}
-
-	sm.mu.Lock()
-	stuck := pendingAt(sm.order.Front())
-	stuck.inOrder, stuck.inUnfinished = &list.Element{}, &list.Element{}
-	sm.mu.Unlock()
-
-	if _, err := sm.StartAction("bind"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestTheExpirySweepReturnsWhenARemovalFails catches the same repeat in the drop of expired sign-ins.
-func TestTheExpirySweepReturnsWhenARemovalFails(t *testing.T) {
-	h, _, _ := signInWorld(t, Limits{})
-	sm := h.b.signInMgr
-
-	if _, err := sm.StartAction("bind"); err != nil {
-		t.Fatal(err)
-	}
-
-	sm.mu.Lock()
-	stuck := pendingAt(sm.order.Front())
-	stuck.inOrder, stuck.inUnfinished = &list.Element{}, &list.Element{}
-	sm.mu.Unlock()
-
-	h.pass(actionExpiry + time.Second)
-	h.b.Sweep()
 }

@@ -959,6 +959,71 @@ var unheldFactTests = []unheldFactTest{
 
 // TestAnEndFactWithNoSidecarIsAcked catches a fact the node can tell nobody about and never acks, which
 // the broker would count against this machine for ever.
+// TestABreakThatClearsAnUnheardEndTellsTheHolder catches a holder that never learns who ended its lease,
+// because a break from this machine cleared the end fact before the stream delivered it.
+func TestABreakThatClearsAnUnheardEndTellsTheHolder(t *testing.T) {
+	r := newRig(t)
+
+	// The stream stays open and delivers nothing, as a half-open one does. Snapshot answers stop carrying
+	// leases once hide is set, so only the break's own reply can tell the node.
+	var hide atomic.Bool
+
+	stuck := func(w http.ResponseWriter, req *http.Request) bool {
+		switch {
+		case req.URL.Path == wire.PathSnapshot && hide.Load():
+			_ = json.NewEncoder(w).Encode(wire.SnapshotAck{Version: wire.Current})
+		case req.URL.Path == wire.PathStream:
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			for {
+				_, _ = io.WriteString(w, ": keepalive\n\n")
+
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+
+				select {
+				case <-req.Context().Done():
+					return true
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		default:
+			return false
+		}
+
+		return true
+	}
+	r.intercept.Store(&stuck)
+
+	// No heartbeat means no renewal that would report the lease as missing.
+	lr := newLeaseRigOn(t, r, func(o *Options) { o.Heartbeat = time.Hour })
+	lease := grantedLease(t, mustReply(lr.claim(anchorA, "/work/a", record.LivenessProcess)))
+
+	hide.Store(true)
+
+	// The first break ends the lease and the second clears its end fact.
+	for range 2 {
+		body, err := json.Marshal(handoff.BreakBody{ID: lease.ID, Force: true, By: record.Holder{Agent: "breaker"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rep := lr.submit(handoff.Request{ID: state.NewID(), Kind: handoff.KindBreak, CreatedAt: time.Now(), Body: body})
+
+		var res wire.Result
+		if err := json.Unmarshal(rep.Body, &res); err != nil || res.Code != wire.CodeBroken {
+			t.Fatalf("break = %+v, %v, reply error %+v", res, err, rep.Error)
+		}
+	}
+
+	lr.waitNotice("was broken by breaker")
+
+	if _, err := handoff.ReadSidecar(lr.state, lease.ID); err == nil {
+		t.Error("the sidecar stayed after its holder was told")
+	}
+}
+
 func TestAnEndFactWithNoSidecarIsAcked(t *testing.T) {
 	for _, test := range unheldFactTests {
 		t.Run(test.Name, func(t *testing.T) {

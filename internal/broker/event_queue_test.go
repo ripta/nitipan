@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/space-armada/nitipan/internal/wire"
 )
@@ -154,5 +155,61 @@ func TestAnEndFactTheNodeClearedLeavesNoQueuedEvent(t *testing.T) {
 	got := h.queuedLeases(laptop)
 	if len(got) != 1 || len(got["unheard"]) != 1 || got["unheard"][0].State != wire.StateEnded {
 		t.Errorf("queued = %+v, want the end of the lease the node has not cleared", got)
+	}
+}
+
+// TestTheUnseenDropTakesItsQueuedEvent catches the event of a lapsed lease that outlives the lease once
+// its label has been unseen for too long.
+func TestTheUnseenDropTakesItsQueuedEvent(t *testing.T) {
+	// The label must outlast the lease, or its removal takes the node's whole queue with it.
+	h := newHarness(t, func(c *Config) { c.Limits.UnapprovedExpiry = 365 * 24 * time.Hour })
+	h.register(laptop)
+	h.claim(laptop, "L1", wire.ReachUser, name("one"), "a")
+	h.lapse()
+
+	if got := h.queuedLeases(laptop); len(got["L1"]) != 1 {
+		t.Fatalf("setup: queued = %+v", got)
+	}
+
+	h.pass(UnseenLabelTTL + time.Hour)
+	h.b.Sweep()
+
+	if got := len(h.b.Leases()); got != 0 {
+		t.Fatalf("setup: %d leases left", got)
+	}
+
+	if got := h.queuedLeases(laptop); len(got) != 0 {
+		t.Errorf("queued = %+v, want nothing for the dropped lease", got)
+	}
+}
+
+// TestAnEndFactTheOwnerClearedKeepsItsQueuedEvent catches a clear by the broker owner that takes away the
+// only way the node can still learn who ended its lease.
+func TestAnEndFactTheOwnerClearedKeepsItsQueuedEvent(t *testing.T) {
+	h := newHarness(t, nil)
+	h.register(laptop)
+	h.claim(laptop, "L1", wire.ReachUser, name("one"), "a")
+
+	// The first break ends the lease and the second clears its end fact.
+	for range 2 {
+		if rec := h.admin(http.MethodPost, AdminPathBreak, map[string]string{"lease_id": "L1"}); rec.Code/100 != 2 {
+			t.Fatalf("owner break: %d %s", rec.Code, rec.Body)
+		}
+	}
+
+	if got := h.b.Facts(); len(got) != 0 {
+		t.Fatalf("setup: the end fact stayed: %+v", got)
+	}
+
+	stream, _, cancel := h.openStream(laptop)
+	defer cancel()
+
+	var l wire.Lease
+	if err := json.Unmarshal([]byte(nextEvent(t, stream).Data), &l); err != nil {
+		t.Fatal(err)
+	}
+
+	if l.ID != "L1" || l.State != wire.StateEnded || l.EndedBy == "" {
+		t.Errorf("sent %+v, want the end of L1 naming who ended it", l)
 	}
 }

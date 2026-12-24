@@ -621,6 +621,62 @@ both in the stall the first filed bug describes.
 
 ADR candidates: none. The ADR check weighed two rules on version skew. NIT-004 already states both as ADR-04 applied.
 
+## Row finish
+
+Commit: "spec: mark the unapproved-host bounds implemented". NIT-011 is `implemented`, the proposal index says so, and
+the row sits at the end of `history.md`. `proposals.py check` printed `[]` before the commit.
+
+## Final review
+
+Commit: "broker: tell the holder when a break clears an end it never heard". A fresh reviewer and an ADR check read the
+whole run range. The review was also the run's ADR review. The range adds and edits no ADR file.
+
+The reviewer found no security or correctness defect in the code. It traced the row-fix commit hardest: event
+replacement against a late ack and an attached stream, the drop guard across a restart, and the sign-in cap.
+
+Checks after the fixes: `make fmt` and `make ci` exit 0, with 0 lint issues. `proposals.py check` and `freeze` both
+print `[]`. The first `make ci` of the round failed lint on an unchecked type assertion in a new node test. The
+implementer fixed it. Package times: `internal/broker` 54 s, `internal/node` 39 s, `internal/cli` 213 s. No reach check
+ran for this round. The scope was already the full suite, so a reach could not widen it.
+
+Review findings:
+
+| Finding | Verdict | Disposition |
+|---------|---------|-------------|
+| No As built block recorded the coworker lease-drop fix | proposal | Fixed. M1's As built has the bullet |
+| Six commit bodies opened by narrating the old behavior | commit style | Fixed by rewording the unpushed commits. Trees, authors, and dates are unchanged |
+| Two sign-in tests pinned a state no input can reach | CONFIRMED by reading | Fixed. Both deleted |
+| The 30-day drop's event removal, and the owner's clear, had no test | note | Fixed. Two tests, each seen failing under its mutation |
+| A break from a lease's own node dropped an unsent "ended" event | note, then CONFIRMED by trace | Fixed in the node. See below |
+| A comment left out that a live state after a lapse writes a notice | note | Fixed |
+| Turning the features on while already on restarted the wait | note | Fixed. The wait starts only on a change from off to on |
+| The rollback deviation entry had two inaccurate sentences | ADR check | Fixed, as corrections of fact with log entries |
+| NIT-004 and NIT-007 kept old `Updated` dates | note | Fixed |
+
+The break finding is narrower than reported. A node sends a break only while its session is up, and a reconnect applies
+every end fact before the loop starts. The loss needs a stuck stream while other requests pass. The older code did not
+reliably say "broken by" there either, since a renewal could answer first. The implementer did not keep the event in
+the broker, as briefed, because a node with no stream could then grow the queue again. The node now reads the cleared
+fact from the break reply and tells the holder. An older node against the newer broker still gets "no record" in that
+window.
+
+With the two sign-in tests gone, the single eviction step and the expiry loop's read-ahead have no test of their own.
+The cap test and the expiry test cover their visible behavior.
+
+Correctness fixes, checked by the reviewer against the five tests in the proposal standards: all three pass. The
+sign-in one is the closest call. The user accepted a flood lockout "before the person comes back from the identity
+provider". The fix covers the form after the return, which is a different finding.
+
+ADR check: no confirmed conflict. Two readings stay open for the user:
+
+- The node's pairing-window file is written without ADR-04's format marker check. The bug file records it. The proposal
+  lists no deviation for it, since the ADR may cover only records, tombstones, and session files.
+- A label whose delegation was revoked can expire with no tombstone. ADR-05 C1 reserves an identity that "ever held
+  authority". The run reads a delegation that never acted as not held authority.
+
+ADR candidates: none.
+
 ## Status
 
-Changed: M1 to M5 and the row review's fixes are committed. Open: finishing the row, and the final review.
+Changed: all five milestones, the row review, the row finish, and the final review are committed. NIT-011 is
+`implemented`. Open: nothing in the run. The items under "These guesses need the user's review first" wait on the user.
