@@ -130,7 +130,7 @@ host. Approval also binds the machine's label to you, the broker owner.
 
    ```
    <label>  <host>  alice  pending approval
-       key <fingerprint>  first seen <time>
+       key <fingerprint>  last presented <time>
    ```
 
    A label is a four-word name the broker derives from the machine and the OS user, such as

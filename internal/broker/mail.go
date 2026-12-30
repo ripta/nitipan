@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -146,12 +147,11 @@ func (b *Broker) handleMailSend(w http.ResponseWriter, r *http.Request, key Node
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	rec, nodeOK := b.store.Data().Nodes[key.String()]
-	if !nodeOK {
-		writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "this node is not registered")
-
+	if !b.stillRegisteredLocked(w, r, key) {
 		return
 	}
+
+	rec := b.store.Data().Nodes[key.String()]
 
 	if status, code, msg := b.checkSenderLocked(key, rec, req); code != "" {
 		writeErr(w, status, code, msg)
@@ -221,6 +221,11 @@ func (b *Broker) checkSenderLocked(key NodeKey, rec NodeRecord, req wire.MailSen
 		return http.StatusRequestEntityTooLarge, wire.CodeTooLarge, fmt.Sprintf("the body is %d bytes, and the limit is %d", len(req.Body), wire.MaxMailBody)
 	}
 
+	if limit := b.cfg.Limits.HolderField; len(req.FromAgent) > limit {
+		return http.StatusRequestEntityTooLarge, wire.CodeTooLarge,
+			fmt.Sprintf("the sending agent is %d bytes, and the limit is %d", len(req.FromAgent), limit)
+	}
+
 	ns := b.node(key)
 
 	if _, known := b.store.Data().Sessions[rec.Label][req.FromSession]; !known || !ns.liveSessions[req.FromSession] {
@@ -237,8 +242,8 @@ func (b *Broker) checkRecipientLocked(req wire.MailSend) (status int, code, msg 
 		return http.StatusBadRequest, wire.CodeBadRequest, fmt.Sprintf("%q is not a <mail name>@<label> address", req.To)
 	}
 
-	if _, ok := b.store.Data().Labels[label]; !ok {
-		return http.StatusNotFound, wire.CodeNoSuchSession, fmt.Sprintf("no such session: the broker has never seen the machine label %q", label)
+	if !knownLabel(b.store.Data(), label) {
+		return http.StatusNotFound, wire.CodeNoSuchSession, fmt.Sprintf("no such session: the broker does not know the machine label %q", label)
 	}
 
 	if _, ok := b.resolveRecipientLocked(label, name); !ok {
@@ -533,7 +538,12 @@ func (b *Broker) flushMail(w http.ResponseWriter, key NodeKey, st *streamState, 
 		return out[i].ID < out[j].ID
 	})
 
+	// Every wake and keepalive of the stream comes through here, mostly with nothing to send.
 	err := b.commit(func(d *Data) error {
+		if len(out) == 0 {
+			return errUnchanged
+		}
+
 		for _, m := range out {
 			m.Sent = true
 			d.Mail[m.ID] = m
@@ -541,6 +551,9 @@ func (b *Broker) flushMail(w http.ResponseWriter, key NodeKey, st *streamState, 
 
 		return nil
 	})
+	if errors.Is(err, errUnchanged) {
+		err = nil
+	}
 
 	if err == nil {
 		for _, m := range out {
@@ -618,6 +631,10 @@ func (b *Broker) handleMailAck(w http.ResponseWriter, r *http.Request, key NodeK
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
+
 	label := b.store.Data().Nodes[key.String()].Label
 	now := b.cfg.Now()
 
@@ -627,6 +644,14 @@ func (b *Broker) handleMailAck(w http.ResponseWriter, r *http.Request, key NodeK
 
 		return
 	}
+
+	if b.refuseWriteLocked(w, r, key) {
+		return
+	}
+
+	// The reason is cut and not refused. A node acks on its stream's handler, so a refusal would end the
+	// session, and the mail would come back to be refused again.
+	req.Reason = cutText(req.Reason, b.cfg.Limits.MailReason)
 
 	var changed []MailRecord
 
@@ -726,20 +751,42 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 		return
 	}
 
+	for _, e := range req.Expired {
+		if len(e.Body) > wire.MaxMailBody {
+			refuseSize(w, "the body of expired message %.64q is %d bytes, and the limit is %d", e.ID, len(e.Body), wire.MaxMailBody)
+
+			return
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
 
 	label := b.store.Data().Nodes[key.String()].Label
 	now := b.cfg.Now()
 
 	var changed []MailRecord
 
+	var wait time.Duration
+
 	senders := map[string]bool{}
 
+	// A node reports everything it holds on each connection, so most reports change nothing and must not
+	// write.
 	err := b.commit(func(d *Data) error {
+		dirty := false
+
 		for _, id := range req.Stored {
 			if m, ok := d.Mail[id]; ok && m.ToLabel == label {
-				changed = append(changed, b.advanceInto(d, m, wire.StageStored, now)...)
+				moved := b.advanceInto(d, m, wire.StageStored, now)
+				changed = append(changed, moved...)
+
+				// Anything but mail is dropped when it arrives, which is a change too.
+				dirty = dirty || len(moved) > 0 || m.Kind != wire.EventMail
 			}
 		}
 
@@ -751,6 +798,7 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 
 			read := b.advanceInto(d, m, wire.StageRead, now)
 			changed = append(changed, read...)
+			dirty = dirty || len(read) > 0 || m.Kind != wire.EventMail
 
 			if c, ok := d.Conversations[m.Conversation]; ok && len(read) > 0 {
 				c.LastMessageRead = now
@@ -768,11 +816,27 @@ func (b *Broker) handleMailReport(w http.ResponseWriter, r *http.Request, key No
 			b.bounceInto(d, m, wire.ReasonNotRunning, true, now)
 
 			senders[m.FromLabel] = true
+			dirty = true
+		}
+
+		if !dirty {
+			return errUnchanged
+		}
+
+		// Only a report that writes counts against the rate, and only here is that known.
+		if wait = b.writeWaitLocked(r, key); wait > 0 {
+			return errOverRate
 		}
 
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errOverRate) {
+		b.answerOverRate(w, key, wait)
+
+		return
+	}
+
+	if err != nil && !errors.Is(err, errUnchanged) {
 		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, err.Error())
 
 		return
@@ -802,6 +866,12 @@ func (b *Broker) handleMailStatus(w http.ResponseWriter, r *http.Request, key No
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// A node removed after authed has no label, and would match every message that was detached from its
+	// sender.
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
 
 	label := b.store.Data().Nodes[key.String()].Label
 

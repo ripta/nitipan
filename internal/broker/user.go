@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +42,9 @@ var (
 
 	// ErrNotAdmitted means no user is admitted under the issuer plus sub, or the admission was removed.
 	ErrNotAdmitted = errors.New("not admitted")
+
+	// ErrAdmissionTooLong means a sign-in's issuer, sub, or email is too long to keep as a pending admission.
+	ErrAdmissionTooLong = errors.New("too long to record as a pending admission")
 )
 
 // issuerSubKey returns the key for IssuerSubs map.
@@ -113,24 +117,92 @@ func (b *Broker) LinkIssuerSub(issuer, sub, userID string) error {
 }
 
 // RecordPendingAdmission records an unadmitted issuer plus sub that signed in.
+//
+// Someone already recorded causes no write, so their record keeps its first sign-in and the email they had
+// then.
+//
+// A new record at the cap replaces the one whose first sign-in is oldest.
 func (b *Broker) RecordPendingAdmission(issuer, sub, email string, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	key := issuerSubKey(issuer, sub)
+	d := b.store.Data()
 
-	if _, ok := b.store.Data().IssuerSubs[key]; ok {
+	if _, ok := d.IssuerSubs[key]; ok {
 		return nil
 	}
 
+	// An expired record the sweep has not dropped yet is replaced, not counted as already there.
+	if rec, ok := d.PendingAdmissions[key]; ok && !b.admissionExpired(rec, now) {
+		return nil
+	}
+
+	if max(len(issuer), len(sub), len(email)) > b.cfg.Limits.AdmissionField {
+		return ErrAdmissionTooLong
+	}
+
+	due := b.dueAdmissions(d, now, 1)
+
 	return b.commit(func(d *Data) error {
-		if _, ok := d.PendingAdmissions[key]; !ok {
-			d.PendingAdmissions[key] = AdmissionRecord{
-				Issuer:    issuer,
-				Sub:       sub,
-				Email:     email,
-				FirstSeen: now,
-			}
+		for _, k := range due {
+			delete(d.PendingAdmissions, k)
+		}
+
+		d.PendingAdmissions[key] = AdmissionRecord{Issuer: issuer, Sub: sub, Email: email, FirstSeen: now}
+
+		return nil
+	})
+}
+
+func (b *Broker) admissionExpired(rec AdmissionRecord, wall time.Time) bool {
+	return wall.Sub(rec.FirstSeen) > b.cfg.Limits.PendingAdmissionExpiry
+}
+
+// dueAdmissions lists the pending admissions to drop before adding more of them: every expired one, then
+// the oldest of the rest until the cap has room.
+func (b *Broker) dueAdmissions(d *Data, wall time.Time, adding int) []string {
+	var due []string
+
+	for key, rec := range d.PendingAdmissions {
+		if b.admissionExpired(rec, wall) {
+			due = append(due, key)
+		}
+	}
+
+	// Every handler's sweep comes through here, so the rest is listed only when some of it has to go.
+	excess := len(d.PendingAdmissions) - len(due) + adding - b.cfg.Limits.PendingAdmissions
+	if excess <= 0 {
+		return due
+	}
+
+	var kept []string
+
+	for key, rec := range d.PendingAdmissions {
+		if !b.admissionExpired(rec, wall) {
+			kept = append(kept, key)
+		}
+	}
+
+	slices.SortFunc(kept, func(x, y string) int {
+		return cmp.Or(d.PendingAdmissions[x].FirstSeen.Compare(d.PendingAdmissions[y].FirstSeen), cmp.Compare(x, y))
+	})
+
+	return append(due, kept[:min(excess, len(kept))]...)
+}
+
+// sweepAdmissionsLocked drops the expired pending admissions, and any over the cap that a store written
+// before the cap holds.
+func (b *Broker) sweepAdmissionsLocked(wall time.Time) {
+	due := b.dueAdmissions(b.store.Data(), wall, 0)
+	if len(due) == 0 {
+		return
+	}
+
+	// A failed write stops the broker, which is all there is to do about it here.
+	_ = b.commit(func(d *Data) error {
+		for _, key := range due {
+			delete(d.PendingAdmissions, key)
 		}
 
 		return nil
@@ -138,7 +210,7 @@ func (b *Broker) RecordPendingAdmission(issuer, sub, email string, now time.Time
 }
 
 // PairingCodeExpiry is how long a pairing code is valid.
-const PairingCodeExpiry = 10 * time.Minute
+const PairingCodeExpiry = wire.PairingCodeExpiry
 
 // MaxWrongPairingAttempts is how many wrong codes lock a signer out of a label.
 const MaxWrongPairingAttempts = 5
@@ -224,7 +296,7 @@ func (b *Broker) bindInto(d *Data, s *gstate, label string, user UserRecord, has
 	var senders []string
 
 	if previous != "" && previous != user.ID {
-		senders = b.bounceHeldMailInto(d, label, now)
+		senders = b.bounceHeldMailInto(d, label, wire.ReasonRebound, now)
 
 		for _, delegations := range d.Delegations {
 			delete(delegations, label)
@@ -232,6 +304,7 @@ func (b *Broker) bindInto(d *Data, s *gstate, label string, user UserRecord, has
 	}
 
 	d.Pins[label] = PinRecord{PinnedHash: hash}
+	consumeAdvanceInto(d, hash)
 	delete(d.PairingCodes, label)
 
 	if rec, ok := d.Nodes[nk.String()]; ok {
@@ -281,9 +354,35 @@ func moveLeasesToBoundUser(s *gstate, d *Data, label, userLabel string) {
 	}
 }
 
+// heldMail lists the messages the broker holds for a label that have neither been read nor bounced.
+func heldMail(d *Data, label string) []MailRecord {
+	var out []MailRecord
+
+	for _, m := range d.Mail {
+		if m.ToLabel == label && m.Kind == wire.EventMail && !m.Bounced && m.Stage != wire.StageRead {
+			out = append(out, m)
+		}
+	}
+
+	return out
+}
+
+// waitingBounces counts the bounces queued for a label.
+func waitingBounces(d *Data, label string) int {
+	count := 0
+
+	for _, m := range d.Mail {
+		if m.ToLabel == label && m.Kind == wire.EventBounce {
+			count++
+		}
+	}
+
+	return count
+}
+
 // bounceHeldMailInto bounces every message the broker holds for a label that is bound to a different
-// user, and drops every bounce waiting for it, so the new user receives none of the old user's mail. It
-// runs inside a commit and returns the sender labels to wake.
+// user or deleted, and drops every bounce waiting for it, so whoever has the label next receives none of
+// the old mail. It runs inside a commit and returns the sender labels to wake.
 //
 // Queued mail bounces with its body, whether or not the broker sent it, since the broker still holds the
 // body. A message stored on the old machine and never read bounces without one. Forget has already
@@ -291,19 +390,11 @@ func moveLeasesToBoundUser(s *gstate, d *Data, label, userLabel string) {
 //
 // Mail one of the label's own sessions sent to another bounces back to the label. That bounce is the old
 // user's too, so the last pass drops it with the rest.
-func (b *Broker) bounceHeldMailInto(d *Data, label string, now time.Time) []string {
-	var held []MailRecord
-
-	for _, m := range d.Mail {
-		if m.ToLabel == label && m.Kind == wire.EventMail && !m.Bounced && m.Stage != wire.StageRead {
-			held = append(held, m)
-		}
-	}
-
+func (b *Broker) bounceHeldMailInto(d *Data, label, reason string, now time.Time) []string {
 	var senders []string
 
-	for _, m := range held {
-		b.bounceInto(d, m, wire.ReasonRebound, m.Stage == wire.StageQueued, now)
+	for _, m := range heldMail(d, label) {
+		b.bounceInto(d, m, reason, m.Stage == wire.StageQueued, now)
 
 		if m.FromLabel != label {
 			senders = append(senders, m.FromLabel)
@@ -459,6 +550,7 @@ func (b *Broker) RevokeUser(userID string) (RevokedUser, error) {
 //
 // Turning them off makes the broker serve only the owner's labels and unbound labels again. Every other
 // user's binding, leases, delegations, and grants stay, so turning them on again serves those users as before.
+// The drop of lapsed leases skips those users' labels meanwhile, and waits one term once the features are on.
 func (b *Broker) SetCrossUserEnabled(enable bool) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -533,11 +625,20 @@ func (b *Broker) SetCrossUserEnabled(enable bool) ([]string, error) {
 		}
 	}
 
-	return unbound, b.commit(func(d *Data) error {
+	wasOn := d.CrossUserEnabled
+
+	err := b.commit(func(d *Data) error {
 		d.CrossUserEnabled = true
 
 		return nil
 	})
+	if err == nil && !wasOn {
+		// A label refused until now could not make contact. Its node gets one term to do so before the
+		// drop of lapsed leases judges it again, the grace a start or a wake gives.
+		b.unseenFrom = b.cfg.Clock.Now() + b.cfg.Term
+	}
+
+	return unbound, err
 }
 
 // endable reports whether a revoke ends the lease. An end fact already says who took or ended it, so a
@@ -574,6 +675,12 @@ func (b *Broker) GrantDelegation(issuer, sub, label string, now time.Time) (User
 	user, err := b.admittedLocked(issuer, sub)
 	if err != nil {
 		return UserRecord{}, err
+	}
+
+	// A delegation outlives a registration, so one granted to a label the broker does not know would pass to
+	// whatever registers under it next. A deleted label is such a label until its machine comes back.
+	if !knownLabel(b.store.Data(), label) {
+		return UserRecord{}, fmt.Errorf("label %q: %w. Run the node on that machine, then grant again", label, ErrUnknownLabel)
 	}
 
 	err = b.commit(func(d *Data) error {

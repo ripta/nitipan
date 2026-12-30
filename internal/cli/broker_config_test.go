@@ -4,7 +4,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +67,12 @@ func TestTheBrokerConfigFileReachesTheBroker(t *testing.T) {
 
 			t.Cleanup(func() { _ = store.Close() })
 
-			b := broker.New(brokerConfig(cfg, store, path, slog.New(slog.DiscardHandler)))
+			conf, err := brokerConfig(cfg, store, path, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b := broker.New(conf)
 
 			srv := httptest.NewServer(b.Handler())
 			t.Cleanup(srv.Close)
@@ -92,5 +99,21 @@ func TestTheBrokerConfigFileReachesTheBroker(t *testing.T) {
 				t.Fatalf("the broker saw no identity provider: %v", err)
 			}
 		})
+	}
+}
+
+// TestTheTrustedProxiesReachTheBroker catches a list the broker parses from its file and never passes
+// on, which would count every node behind an ingress as one source.
+func TestTheTrustedProxiesReachTheBroker(t *testing.T) {
+	cfg := config.Broker{Version: "1.0", Listen: "127.0.0.1:8443", TrustedProxies: []string{"10.0.0.0/8", "192.0.2.7"}}
+
+	conf, err := brokerConfig(cfg, nil, "/tmp/broker.json", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("192.0.2.7/32")}
+	if !slices.Equal(conf.TrustedProxies, want) {
+		t.Errorf("trusted proxies = %v, want %v", conf.TrustedProxies, want)
 	}
 }

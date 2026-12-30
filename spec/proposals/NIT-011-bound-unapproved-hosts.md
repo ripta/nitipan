@@ -1,6 +1,6 @@
 # NIT-011: Bound What an Unapproved Host Can Do to the Broker
 
-**Status:** accepted
+**Status:** implemented
 **Created:** 2026-12-20
 **Updated:** 2026-12-23
 
@@ -14,8 +14,10 @@
 
 - NIT-004 — "Unapproved labels are capped and expire" and "Deleting a forgotten label" remove rows from the seen-label
   table, which NIT-004 only ever adds to. An address whose label was removed then fails with NIT-004's unknown-label error
-- NIT-006 — "Deleting a forgotten label" drops the record of the label's last bound user, which NIT-006 uses to notice a
-  new user. "Admission past the cap" keeps its pairing flow working while the cap is full
+- NIT-006 — "The sign-in page is bounded too" caps and expires the pending admissions that NIT-006 records, and records
+  none with an oversize issuer, sub, or email. "Deleting a forgotten label" drops the record of the label's last bound user, which NIT-006 uses to notice a
+  new user. It also drops the delegations that NIT-006 keeps on a forgotten label, and a delegation is then granted only
+  to a label the broker knows. "Admission past the cap" keeps its pairing flow working while the cap is full
 - NIT-007 — "Unapproved labels are capped and expire" lets the owner approve a fingerprint before the broker has seen
   its label. "Deleting a forgotten label" bounces mail that a forget keeps for the next approved key
 - NIT-012 — its ingress gives every node one source address, unless the broker config names the ingress in
@@ -23,8 +25,27 @@
 
 ## ADR Deviations
 
-- ADR-05 P2 and P5 under C1: expiry and eviction remove an unapproved label's row with no tombstone. An unapproved label never
-  held authority, so the carve-out releases it. See "A deleted label leaves a tombstone"
+- ADR-05 P2 under C1: expiry and eviction remove an unapproved label's row with no tombstone. An unapproved label never
+  held authority, so the carve-out releases it. A label may have held a delegation that was later revoked, and then
+  expire. A run best guess reads that label as one that never held authority. A delegation to a label nobody approved
+  never acts, and C1 says "Nothing stored under such an identity confers a right". The user rules on that reading. See
+  "A deleted label leaves a tombstone". Amended 2026-12-23; see Decision Log.
+- ADR-05 P2, no carve-out: a second delete removes the minimal row and tombstone of a deleted label. The user decided
+  this because it "lets the owner clear one that holds a squatter's machine ID". The release is general. The code
+  releases any deleted label, one whose machine held authority included, and another machine may then take it. The docs
+  and the collision error offer it as the way to free a label. See "Deleting a forgotten label"
+- ADR-05 P2, no carve-out: a rollback to an older broker drops the tombstone on that broker's first write. The store
+  version stayed at 2.0, which is why an older broker can write the store at all. The newer
+  broker cannot tell such a label from any other, so it has no way to keep it reserved. Three states lose the
+  reservation. The minimal row alone holds until the same machine registers on the older broker, which the user's
+  decision states as "until the same machine registers again". A row beside a tombstone, where the machine had already
+  registered again and the label was not approved or forgotten again, becomes an ordinary unapproved row with no
+  registration on the older broker. The newer broker can then expire or evict it. A label that was approved or
+  forgotten again has a pin record, which keeps it reserved. A tombstone alone, where that row had already expired or
+  been evicted, leaves nothing, and any machine can take the label at once. A label that held authority before the
+  delete breaks the first entry's "An unapproved label never held authority". A label that was never approved, then
+  forgotten, then deleted, held none, since a forget accepts any label the broker knows. Amended 2026-12-23; see
+  Decision Log.
 
 ## Summary
 
@@ -76,6 +97,10 @@ any lease protect a label was rejected. A host could claim one lease for each la
 days.
 
 **Decided by:** user, 2026-12-20
+**Correctness fix:** a label that holds a delegation is never expired or evicted. It still counts toward the cap.
+Removing the label drops its delegations, so authority that an admitted user granted was revoked with no proof, which
+ADR-08 forbids. A delegation can be granted to an unapproved label and takes effect when the label is bound. The
+removal path was traced. Applied by the work-queue run, 2026-12-23.
 
 ### Admission past the cap
 
@@ -112,6 +137,10 @@ The change also corrects two readers of that time. `nitipan broker bindings` pri
 once its label has been unseen for 30 days.
 
 **Decided by:** user, 2026-12-20
+**Correctness fix:** the 30-day drop skips a label that the broker refuses because cross-user features are off. After
+the features come back on, it also waits one lease term before it drops any lapsed lease. Such a machine can only ping,
+and a refused ping is no contact, so a coworker's lapsed leases were dropped while the docs said they stay. A test on
+the injected clock showed the drop. Applied by the work-queue run, 2026-12-23.
 
 ### Plain-HTTP marks are never pruned
 
@@ -234,7 +263,9 @@ How does the broker find a node's source address behind an ingress?
 
 The broker config gains a `trusted_proxies` list of address ranges. When a connection comes from one of them, the
 broker reads `X-Forwarded-For` and takes the rightmost address that is not itself a trusted proxy. Otherwise it uses
-the connection's own address. An empty list, the default, keeps the connection's address.
+the connection's own address. An empty list, the default, keeps the connection's address. An entry may carry a port.
+An entry that is not an address ends the search, and the broker uses the connection's own address. It does the same when
+the header is missing or every entry is a trusted proxy.
 
 The address feeds the rate limits only. It never decides authorization, since anything inside a trusted range can set
 the header. The docs say the proxy must append to the header, not pass the client's header through.
@@ -248,18 +279,25 @@ here.
 A broker rolled back to an older version ignores the field, since the config loader ignores unknown fields. It then
 counts every node behind the proxy as one source.
 
+Amended 2026-12-23; see Decision Log.
+
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
 ### The sign-in page is bounded too
 
 Are pending admissions and unfinished sign-ins capped too?
 
-- Pending admissions have a cap and an expiry. At the cap, the oldest goes. `nitipan broker admit` takes the issuer,
-  sub, and email directly, so a lost record never blocks an admission
+- Pending admissions have a cap and an expiry. At the cap, the one whose first sign-in is oldest goes. The expiry
+  counts from the first sign-in too. `nitipan broker admit` takes the issuer, sub, and email directly, so a lost record
+  never blocks an admission
+- A sign-in whose issuer, sub, or email is over its size limit is not recorded. The page shows the person all three, so
+  the owner can still admit them
 - A sign-in by someone who is already pending writes nothing. Today it rewrites the whole store each time, as
   `spec/bugs/20261221-pending-admission-rewrites-store.md` records
-The bug this proposal fixes already names the uncapped pending admissions, so this is not an addition. Unfinished
-sign-ins are a decision of their own, below.
+The bug this proposal fixes already names the uncapped pending admissions, so the cap and the expiry are not an
+addition. The size limit is one. Unfinished sign-ins are a decision of their own, below.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -275,6 +313,10 @@ since memory would stay unbounded. Carrying pre-login state in a cookie sealed w
 It brings in new cryptographic code and a key to protect, and it redesigns the sign-in flow.
 
 **Decided by:** user, 2026-12-21
+**Correctness fix:** at the cap, the oldest sign-in that has not finished goes first, and a finished one only when no
+unfinished one is left. A flood of starts from outside, about 34 a second for a 5-minute form, voided the form that an
+admitted person was filling in. A test failed with `401 invalid token` on the code that evicted by age alone. The cap is
+unchanged, so memory stays bounded. Applied by the work-queue run, 2026-12-23.
 
 ### Approving or admitting a machine before its first registration
 
@@ -288,7 +330,9 @@ How does the owner approve or admit a machine before its first registration?
 - A label-less entry applies only to a label that is new, forgotten, or whose node already holds the key. It never pins
   or admits a label whose node is registered under another key, since the holder of a key picks the machine ID it
   registers with. It also passes the refusals of `approve <label> <fingerprint>`. A refused match stays waiting and
-  shows the refusal in `pending`
+  shows the refusal in `pending`. The entry is tied to the first machine that presents its key, also when it is refused
+  there. It stays refused for that label until the label is forgotten or removed, or the owner runs the command again.
+  Otherwise a second registration would find the node holding the key that the first one installed
 - An approval is used up when it pins. An admission is kept by fingerprint, not in the label's row, so evicting the
   label does not lose it. It lasts until the owner withdraws it, or a label that presents the key is paired or approved.
   It covers only the first machine that presents the key, per "Admission past the cap"
@@ -300,6 +344,11 @@ Tying an approval and an admission to the first machine that presents the key ca
 first registration, was rejected. It turns the user's advance approval into two steps. A new verb, `expect`, was
 rejected, since it says nothing about admitting. Leaving out listing and withdrawal was rejected, since a mistyped entry
 would stand unseen.
+
+A registration that the rate limit refuses ties nothing, since it writes nothing. Only a match that is not exempt from
+the limit can be refused by it.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -317,13 +366,20 @@ different value. A busy office behind one address approves or admits its machine
 | Unapproved labels | 500 |
 | Expiry of an idle unapproved label | 90 days |
 | Last-contact save interval | 1 hour |
-| Machine ID, host, and user in a registration | 256 bytes each |
+| Machine ID, host, user, and node version in a registration | 256 bytes each |
 | Pairing hash | 128 bytes |
 | Claim description | 4 KiB |
 | Each name or path in a claim | 4 KiB, matching Linux `PATH_MAX` |
 | Names and paths in a claim | 1,024 |
-| Whole claim | 256 KiB |
-| Leases, and stored results, per unapproved label | 64 each |
+| Root commits in one claim entry, and the bytes of each | 256 and 64 |
+| Whole claim | 32 KiB |
+| Each holder field of a claim, the user a claim acts for, and a sending agent | 256 bytes |
+| Each holder field of a release or break, cut and not refused | 256 bytes |
+| A claim's anchor, and a mirrored lease's ID | 64 bytes |
+| Reason of a mail ack, cut and not refused | 256 bytes |
+| Body of an expired message in a mail report | 64 KiB, as a sent message |
+| Leases per unapproved label | 64 |
+| Stored results per unapproved label | 1,024 |
 | Bytes across one unapproved label's leases and results | 256 KiB |
 | Each text field of a mirrored lease | 4 KiB |
 | Whole stored result | 64 KiB |
@@ -332,20 +388,36 @@ different value. A busy office behind one address approves or admits its machine
 | Other writing calls from one source | 100 at once, then 10 a second |
 | Other writing calls from all sources | 3,000 a minute |
 | Pending admissions | 1,000, each expiring after 30 days |
+| Issuer, sub, and email of a pending admission | 256 bytes each |
 | Unfinished sign-ins | 10,000 |
+
+A field's size is the bytes of its decoded text. The sizes of the whole claim and the stored result are their marshaled
+JSON, where Go's encoder expands some characters.
 
 Tests check these rules, so a later change to one value cannot break them:
 
 - All sources together can register twice the label cap within one lease term, so every unapproved label reconnects
-  inside the grace after a restart
-- One source can register 150 times in one lease term, so an office behind one address reconnects after a restart
-- Snapshots from a full cap of connected unapproved nodes use at most a fifth of the global rate for other calls
+  inside the grace after a restart. This holds across many sources. One source registers about 150 times in a term, so a
+  full cap of labels behind one untrusted address does not all return within one
+- One source can register 150 times within one lease term, counting the instant the term ends, so an office behind one
+  address reconnects after a restart
+- The global burst, plus what the global limit refills in 30 seconds, is below the label cap. A node retries at most 30
+  seconds apart, so a flood cannot evict a waiting machine between two of its registrations
+- Snapshots from a full cap of connected unapproved nodes use at most a fifth of the global rate for other calls,
+  counting one snapshot that writes from each node in a lease term
+- A granted claim of the largest size with no overlaps is stored whole
+- One label's byte budget holds three of the largest claims
+- The count of stored results does not stop claim and release pairs of small claims before the byte budget does
 
-The byte budget bounds what unapproved labels hold to about 125 MiB at a full cap. A result is capped at 64 KiB however
-much mirrored text it overlaps.
+The byte budget bounds what unapproved labels add by limited calls to about 125 MiB at a full cap. Two things can pass
+it. A release of a held lease stores its result past the budget, and a label holds at most 64 leases to release. Another
+node's text on a lease, such as who broke it, counts against the label that holds it. A result is capped at 64 KiB
+however much mirrored text it overlaps.
 
 Fields in the config file were rejected as settings nobody asked for. The values first proposed in this review were
 rejected. A global rate of 120 a minute let only 600 of 1,000 labels register again within a lease term after a restart.
+
+Amended 2026-12-23; see Decision Log.
 
 **Decided by:** proposal-reviewer (autonomous), 2026-12-21
 
@@ -418,16 +490,20 @@ rejected.
 
 ### Version skew
 
-Amended 2026-12-21; see Decision Log.
+Amended 2026-12-23; see Decision Log.
 
-The broker and each node are separate deploy units. This proposal adds one message: a result code for a single
-renewal item that a limit refused. A refused whole call is an error status, never a success answer. A refused item in
+The broker and each node are separate deploy units. This proposal adds one message: a result code, `not_renewed`, for a
+single renewal item that a limit refused, or whose liveness is not a known value. A refused whole call is an error status, never a success answer. A refused item in
 a renew call carries the new code, so the other items in the call still renew.
 
 - **Older node, newer broker:** a refused registration is an ordinary error. The node warns and retries with backoff, as
   it does today. A refused claim is an ordinary refusal, which the node passes to the CLI. A refused release is passed
   to the CLI. An older node ignores a renewal result code it does not know, since its handler has no default case. It
-  keeps the lease and tries again. It also keeps registering in a loop while it is unpaired, as it does today
+  keeps the lease and tries again. It also keeps registering in a loop while it is unpaired, as it does today. An older
+  unapproved node never acks an end fact whose sidecar is missing, so the fact counts until the node upgrades
+- **Older CLI, newer node or broker, on a renewal:** the CLI is the same binary as the node. One that predates the code
+  reads it in `renew` and in a push's lease check as a lease the broker has no record of. The sidecar stays, so the lease
+  survives. Upgrading the binary clears it
 - **Newer node, older broker:** the new code never arrives. The ping after a refusal uses a route an older broker
   already serves
 
@@ -476,13 +552,16 @@ None.
 - **Mirrored text and rotated labels still grow the store** — likelihood: low, impact: high.
   In a probe, one snapshot with 1 MiB of text made each later claim that overlapped it add about 3 MB. A snapshot with 5,000
   short leases made each one add about 4 MB. Results also outlive a label that a host rotates away. The counts and sizes
-  in "Limits are constants with stated rules" alone would allow 500 labels × 128 claims of up to 256 KiB. Mitigation:
+  in "Limits are constants with stated rules" alone would allow 500 labels × 1,024 results of up to 64 KiB. Mitigation:
   every stored text field has a length limit, a result has a total size limit, an unapproved label has a byte budget,
   and its results go with it.
 - **A limit refuses honest work** — likelihood: low, impact: medium.
   A claim size or lease count set too low refuses a real claim. The claim limits apply to every node, and they are
-  constants, so only a new build raises them. Mitigation: M3 measures the largest claims nitipan writes on real repos
-  before it sets the values, and the refusal names the limit. Approving the machine lifts the count and the rate.
+  constants, so only a new build raises them. An unapproved node can also make only so many claims in the 7 days a result
+  is kept. The byte budget allows about 180 claim and release pairs of one path from an agent session, and about 280 of
+  the smallest claim. The result count allows 512. Mitigation: M3 measures the largest claims nitipan writes on real repos
+  before it sets the values, and the refusal names the limit. Approving the machine lifts the counts, the budget, and the
+  rate.
 - **A host fills the cap with labels it keeps connected** — likelihood: low, impact: medium.
   With cross-user features off, an unbound label may hold a stream open, and a label with an open stream is never
   evicted. One source fills 500 labels in about 23 minutes. Every machine that was not approved or admitted in advance
@@ -504,10 +583,26 @@ None.
   graphics card. Once an unapproved label expires or is evicted, a host can take it, and lease addresses that named it
   resolve to that host. The real machine then gets a visible conflict. Accepted by the user: the label held no authority,
   ADR-05's carve-out releases it, the new label is unapproved too, and the owner recovers with a forget and a delete. A
-  deleted label is covered by its tombstone.
+  deleted label is covered by its tombstone, until a second delete clears it or a rollback drops it. See "ADR
+  Deviations". Amended 2026-12-23; see Decision Log.
 - **A rollback drops tombstones** — likelihood: low, impact: low.
   A broker rolled back to an older version drops the tombstone field on its next write. Mitigation: a delete also keeps
-  a minimal row, which an older broker honors as a collision until the same machine registers again.
+  a minimal row, which an older broker honors as a collision until the same machine registers again. The row does not
+  help a deleted label whose machine already registered again. That label can later expire or be evicted with nothing
+  left, or has already done so and is free at once. The owner can read the `tombstones` field of the store file before a
+  rollback to see which labels are exposed. Amended 2026-12-23; see Decision Log.
+- **A store near its byte bounds makes every write slow** — likelihood: low, impact: medium.
+  Each write rewrites the whole store under one lock. One commit took 217 ms with 125 MiB of results in a probe, and
+  the write rates then keep the lock held most of the time. A flood must first fill the budgets. The owner can block the
+  source at the network. Stored results expire after 7 days.
+- **Many accounts at the identity provider write on every sign-in** — likelihood: low, impact: low.
+  Each new person writes the store once. More than 1,000 accounts signing in in turn evict each other and write every
+  time, since no decision limits the sign-in callback. The owner can limit at the provider who may sign in.
+- **Snapshots held in memory can exhaust the broker** — likelihood: low, impact: high.
+  The broker keeps each node's last snapshot in memory, and a snapshot's body may be 8 MiB. No count or byte limit
+  applies to it. One snapshot of the smallest entries held about 45 MiB of memory in a probe, so 500 unapproved labels
+  could hold about 22 GiB. With ordinary records it is about 4 GiB. A restart frees it. The owner can block the source
+  at the network.
 - **A flood locks people out of the sign-in page** — likelihood: low, impact: medium.
   About 200 sign-in starts a second push a real sign-in out of the capped map before the person returns. It needs OIDC
   to be configured. Accepted by the user: the cap bounds memory, and a lockout lasts only while the flood does.
@@ -516,7 +611,7 @@ None.
 
 ### M1: Cap and expire unapproved labels
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Registering more new machine IDs than the cap leaves the number of unapproved labels at the cap
 - A registration or pairing whose field is over its size limit is refused, with no store write
@@ -539,8 +634,8 @@ None.
   connected node. It refuses and lists the labels when several hold the key
 - A label-less approval or admission never applies to a label whose node is registered under another key. A refused
   match stays waiting and `pending` shows why
-- An admission survives the eviction of the label it let in. The same key under another machine ID is held to the cap
-  and the limits, whether it was admitted or approved
+- An admission survives the eviction of the label it let in. The same key under another machine ID is held to the cap,
+  whether it was admitted or approved
 - `nitipan broker withdraw <fingerprint>` removes both kinds of label-less entry and prints what it removed
 - A new command sent to a broker that does not know it says the broker must be restarted. A "not found" that carries
   the broker's error body, such as an unknown label, is reported as that error
@@ -552,9 +647,35 @@ None.
 - `docs/operations/broker.md` records the exception to the store version rule. It names each new optional field, the
   advance approvals and admissions, the first-start stamp, and the tombstones, with what a rollback does to each
 
+Amended 2026-12-23; see Decision Log.
+
+**As built:**
+
+- Found and fixed: a node handler checked the node's key before it took the broker's lock. A claim, release, break,
+  fence report, or mail report in flight across a `forget` still wrote the store, and other calls rebuilt the node's
+  in-memory state. Every node write now checks the key again under the lock
+- Event IDs are numbered across the whole broker. Numbering per node would reuse an ID after an eviction, and a node
+  that stayed up would ack the new event without handling it
+- An expired or evicted label's stored request results stay until they expire on their own. M3 removes them with the
+  label
+- The check on a key under another machine ID now covers only the cap. The limits half moved to M2. See the Decision Log
+  entry of 2026-12-23
+- A label that holds a delegation is never expired or evicted, like a label with a live lease. A user can delegate to
+  a label nobody approved, and the delegation takes effect once the label is bound. ADR-08 lets only a proof remove
+  it. See the Decision Log entry of 2026-12-23
+- A forget clears the label from every refused entry
+- Found and fixed: the 30-day drop removed the lapsed leases of a coworker's machine that the broker refused while
+  cross-user features were off. The drop now skips that label. It also waits one lease term after the features go from
+  off to on. See the Decision Log entry of 2026-12-23
+- This milestone added the tombstone field and its reader. M4 writes it. The broker refuses a colliding registration
+  against a tombstone or a minimal row, and neither counts toward the cap
+- The older-broker check reads and rewrites the store as an older build would. No test runs an older binary
+- Measured under the race detector: the broker tests take 35 to 47 s across full runs, against 27 s for that package alone before the
+  new tests. The CLI tests take 209 s
+
 ### M2: Rate-limit registrations
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - A host over its limit is refused, and the refusal causes no store write
 - Repeating a registered, unapproved key is held to the same limits as a new key. So is rotating many registered keys, and
@@ -562,15 +683,18 @@ None.
 - An approved key, a key approved in advance, and an admitted key register while every limit is used up
 - The global ceiling holds against many source addresses
 - The table of sources is bounded, and IPv6 addresses count by prefix
-- After a restart, every unapproved label up to the cap registers again within one lease term
+- After a restart, every unapproved label up to the cap, spread across sources, registers again within one lease term
 - A registration that changes nothing stored, such as a repeat by an unapproved node, causes no store write. The order
   in which pending keys are evicted, by first or by last presentation, is stated and tested. A last-presentation time is
   kept in memory or saved in batches, like last contact
-- While cross-user features are on, an unpaired node pings after a refusal and registers again only once the ping
-  succeeds or answers that its key is unknown. A refused ping does not count as last contact
+- A node the broker refuses with `forbidden` pings after the refusal and registers again only once the ping succeeds or
+  answers that its key is unknown. That is an unpaired node while cross-user features are on, and also a node bound to
+  another user while they are off. A refused ping does not count as last contact
 - While a pairing code is unexpired, an unpaired node keeps registering. From the pairing call on, a flood below the
   global ceiling does not evict it before the coworker finishes pairing
-- The node ends its pairing window no later than the broker's code expiry, so a clock difference can only shorten it
+- The node times its pairing window from a reading taken before the pairing call, so an offset between the node's clock
+  and the broker's cannot lengthen it. A backward step of the node's clock can, and no window stays open more than the
+  code's lifetime ahead of that clock
 - A refusal of a whole call uses an existing error code
 - Behind a trusted proxy, two hosts count as two sources. A forwarded header on a connection from outside the trusted
   ranges is ignored
@@ -579,10 +703,35 @@ None.
 - `docs/operations/broker.md` describes `trusted_proxies`, and says the proxy must append to the forwarded header. It
   names every hop the list must hold for a supported ingress, such as both the front end and the load balancer of GKE's
   HTTP(S) load balancer
+- The same key under another machine ID is held to the limits, whether it was admitted or approved
+
+Amended 2026-12-23; see Decision Log.
+
+**As built:**
+
+- A refusal over a limit is status 429 with the existing code `unavailable` and a `Retry-After` header. The node treats
+  401, 403, and 404 specially, and some ingresses retry a 503
+- The broker logs refusals as a count with the latest source, from the sweeper
+- Each label holds at most 8 pending keys. The one presented longest ago is evicted. A repeat's presentation time is
+  held in memory and saved with the next store write or batched save, so a crash loses at most one save interval of it
+- A mail report that changes nothing writes nothing, since a node sends one on each reconnect
+- Found and fixed: each wake and keepalive of a mail stream rewrote the whole store when there was nothing to send
+- Found and fixed: the executable check ran only inside a session, so a node the broker refused or could not be reached
+  by never restarted on an upgrade
+- The pairing lifetime and the node's longest backoff are shared by both ends, so the broker's limit rules can be tested
+- The restart and flood checks are tested with a seeded store. The flood test scales the label cap and the global limit
+  down tenfold. A rule test on the default values holds their relation
+- A waiting node logs a ping that fails for any reason but the refused scope, once for each new failure
+- A rekey goes on when the pairing window cannot be removed, and warns
+- The reconnect pause is injected, so the waiting-mode tests step it and wait on no backoff
+- The pairing window file sits where a session can write. The node reads it only when it is a small regular file, so a
+  pipe or a device planted there cannot block or grow the node
+- Measured under the race detector, in one `make ci`: the broker tests take 40 s, the node tests 40 s, and the CLI tests
+  205 s
 
 ### M3: Bound what an unapproved node can store
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - A claim with a field over its size limit is refused with no store write, from an approved node too
 - A claim with a 4 KiB path is accepted
@@ -603,13 +752,49 @@ None.
 - An approved node is held to no count or rate
 - A newer node that gets the new result code for a refused renewal item keeps the lease and tells its holder why
 
+**As built:**
+
+- A size refusal is status 413 with the code `too_large`. A release and a break are never refused for a holder's size.
+  They cut the holder text they store. `acquire`, `advertise`, and `request` refuse a `--name` over 256 bytes before
+  they take anything
+- A release that finds nothing is answered `not_found` past a count or the budget, and its result is not stored. The
+  rate still applies to it
+- Found and fixed: a claim under another node's lease ID replaced that lease once the first result had expired. It is now
+  refused with status 409 and code `bad_request`
+- A count or byte refusal is 429 `unavailable` that names the
+  limit and `approve`, with no `Retry-After`. A rate refusal is 429 `unavailable` with `Retry-After`
+- A node is held to the counts, the budget, and the rate unless its label is pinned to its key. Admission does not count
+- A count or budget is judged on the state the change would leave, from that node's rows alone. A call that raises none
+  of them passes, so a node already over one can still give leases up
+- The new renewal code is `not_renewed`. The node keeps the lease and writes one notice for each revision of it. `renew`
+  and a push's lease check report that they could not verify
+- A node acks an end fact that has no sidecar, so the fact cannot count against its label for ever
+- A limited node's release of a held lease, and its snapshot that drops a lease, take from the rate and are never
+  refused by it. A release that ends another node's lease, or ends nothing, is limited
+- A stored result over its limit loses overlaps first, then keeps only the IDs of other leases, then has its message
+  and its lease's text cut, and last lists fewer other leases
+- A mirrored lease with an oversize field is kept as a lease the broker cannot read. One with an oversize ID is dropped
+- A mail ack's reason is cut and not refused
+- Found and fixed: the queue of lease events had no bound for a node that never opens a stream. A newer state of a
+  lease now replaces the queued one. A lapsed lease that is removed, and an end fact that its node removes, take their
+  events with them
+- Found and fixed: a node's break that cleared its own end fact dropped the queued event while the node may not have
+  heard it. The node now tells the holder from the reply to the break
+- Removing a label also removes its nodes' stored results
+- The claim sizes are measured in the broker's tests. Two environment variables add checkouts and fixture repos
+- Found and fixed: a registration's node version had no length limit, and the broker logged it whole
+- Measured under the race detector, in one `make ci`: the broker tests take 51 s, the node tests 39 s, and the CLI tests
+  222 s
+
 ### M4: Delete a forgotten label
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Deleting a label that is not forgotten is refused, and the error says to forget it first. A label with only a minimal
   row or a tombstone is the exception, and deleting it removes them
-- After a delete and a rollback to an older broker, a different machine that derives the label is still refused
+- After a delete and a rollback to an older broker, a different machine that derives the label is still refused while
+  the delete's minimal row is all the broker holds for it, until the same machine registers on the older broker. The
+  reservation is lost in the other rollback states that "ADR Deviations" lists. Amended 2026-12-23; see Decision Log.
 - A delete bounces queued mail to its senders, ends the label's leases, and drops its delegations in one store write
 - Mail the label sent is still delivered after a delete. When it later fails, no bounce is queued for the label
 - A delete also removes the label's sessions, binding, pairing code, node record, pin, and lease rows, closes any open
@@ -624,9 +809,28 @@ None.
 - After a delete, no lease, end fact, or lapsed lease names the label
 - NIT-004 and NIT-007 carry "Superseded in part by NIT-011; see Decision Log" markers and their log entries
 
+**As built:**
+
+- The command is `nitipan broker delete <label>`, on an admin route of its own, so an older broker answers that it does
+  not know it
+- A label that is not forgotten is refused with status 400. A label the broker does not hold is 404
+- The minimal row and the tombstone are written for a delete of a forgotten label. A delete of a label that only one of
+  them holds removes both, and says another machine may take it
+- A minimal row or a tombstone reads as an unknown label to address validation, `pending`, `approve`, and `forget`
+- Leases end with no end fact. Mail already read or bounced stays for its usual retention
+- A held message bounces with "the recipient's machine was deleted from the broker"
+- A grant of a delegation to an unknown label is refused, and the sign-in page answers 404 with the reason
+- The refusal of a colliding registration against a deleted label names `nitipan broker delete <label>`
+- A tombstone records the label derivation version
+- The unknown-label errors say the broker does not know the label, which is true of a deleted one too
+- Found and fixed: a mail status request from a node removed during the request could answer for a message that names no
+  sender
+- NIT-006 carries the marker too
+- Measured under the race detector: the broker tests take 53 s, the node tests 40 s, and the CLI tests 227 s
+
 ### M5: Bound the sign-in page
 
-**Status:** NOT STARTED
+**Status:** DONE
 
 - Signing in as more new people than the cap leaves the pending admissions at the cap, without the oldest
 - A pending admission expires
@@ -635,6 +839,29 @@ None.
 - `nitipan broker admit` admits a person whose pending record expired or was evicted
 - A sign-in by someone already pending causes no store write
 - Starting more sign-ins than the cap leaves the unfinished sign-ins at the cap, and a new sign-in still starts
+
+**As built:**
+
+- Found and fixed: a repeat sign-in by a pending person rewrote the store. See
+  `spec/bugs/20261221-pending-admission-rewrites-store.md`
+- The page shows a person who is not admitted their issuer, sub, and email as text, and builds no command from them
+- Each new person still writes the store once. More people than the cap, signing in in turn, write every time. No
+  decision limits the sign-in callback
+- A person who is not admitted gives up their unfinished sign-in at the callback. Every other one counts, a finished one
+  whose form is not submitted included
+- At the cap, an unfinished sign-in goes before a finished one. See the Decision Log entry of 2026-12-23
+- Unfinished sign-ins expire on the broker's clock, at each start and sweep. The timer that ran for them never ended,
+  and a callback never checked the expiry
+- Found and fixed: two callbacks with one state could both exchange the code
+- Found and fixed: each form submit, which needs no login, compared its token with every sign-in held. The token is now
+  looked up. No test fails on the old cost
+- `admit` after a lost record already worked, and now has its test
+- `nitipan broker admissions` still prints the identity provider's text to the terminal as sent, control characters
+  included. See `spec/bugs/20261223-broker-commands-print-control-characters.md`
+- NIT-006 took a "Superseded in part by NIT-011" marker on "Identity mechanism"
+- The bug's repro is a test. It leaves every record but the plain-HTTP marks at the label cap
+- Measured under the race detector: across three `make ci` runs, the broker tests take 51 to 76 s, the node tests 38 to
+  39 s, and the CLI tests 213 to 264 s
 
 ## Decision Log
 
@@ -738,12 +965,182 @@ None.
   shape one component, and the identifier rule is ADR-05's.
 - 2026-12-21: The user accepted the proposal.
 - 2026-12-23: Scheduled as NIT-011 M1-M5 in queue.md.
+- 2026-12-23 (run best guess): M1's check said that the same key under another machine ID "is held to the cap and the
+  limits, whether it was admitted or approved". The rate limits it names are built in M2, so M1 could not pass it. M1
+  now checks the cap, and M2 gained the check for the limits.
+- 2026-12-23 (run best guess): "Approving or admitting a machine before its first registration" said of a label-less
+  entry that "A refused match stays waiting and shows the refusal in `pending`". It now also says that the entry ties to
+  the first machine even when refused, and how long a refusal lasts. A refusal that never ended left an entry dead after
+  the owner forgot the label, which the same decision says it applies to.
+- 2026-12-23 (run best guess): A label that holds a delegation is never expired or evicted. "What expiry and eviction
+  never touch" says that a removed label had no authority. A delegation can be granted to an unapproved label and takes
+  effect at binding, and ADR-08 lets only a proof revoke it. The user's decision text is unchanged.
+- 2026-12-23 (run best guess): "The broker reads a source address from trusted proxies" now says what an entry that is
+  not an address, a missing header, and a header of only trusted proxies count as. The text gave only the plain case.
+  Skipping a bad entry would read one the client may have written.
+- 2026-12-23 (run best guess): "Limits are constants with stated rules" said "One source can register 150 times in one
+  lease term". It holds only when the instant the term ends counts, which it now says. The first rule said nothing about
+  sources, and a full cap behind one untrusted address cannot return in one term, so it and M2's restart check now say
+  "across sources". A rule was added: the global burst plus 30 seconds of refill is below the label cap. The
+  pairing flood check depends on it.
+- 2026-12-23 (run best guess): M2's check said "The node ends its pairing window no later than the broker's code expiry,
+  so a clock difference can only shorten it". The node's window is timed by its wall clock, so a backward step of that
+  clock lengthens it. The check now says what holds.
+- 2026-12-23 (run best guess): "Approving or admitting a machine before its first registration" says an entry is tied to
+  the first machine that presents its key, also when refused. A registration refused by the rate limit writes nothing,
+  so it ties nothing. Only a match that is not exempt reaches the limit.
+- 2026-12-23 (run best guess): M2's check said "While cross-user features are on, an unpaired node pings after a refusal
+  and registers again only once the ping succeeds or answers that its key is unknown". The broker refuses with the same
+  `forbidden` code an unbound label while the features are on and another user's label while they are off. The node
+  cannot tell them apart and waits on both. The text of "An unpaired node pings instead of registering again" is the
+  user's and is unchanged.
+- 2026-12-23: Claim sizes measured before the limits were set. Sizes are bytes of marshaled JSON, from the derivation
+  nitipan runs, with case folding and normalization on. The measurement is in `internal/broker/claim_measure_test.go`.
+
+  | Claim | Entries | Claim | Stored result |
+  |-------|---------|-------|---------------|
+  | nitipan, whole checkout | 1 | 542 | 706 |
+  | nitipan, every top-level entry | 21 | 2,679 | 2,841 |
+  | nitipan, every top-level entry, 4 KiB description | 21 | 6,766 | 6,932 |
+  | A second, larger checkout, whole | 1 | 585 | 749 |
+  | The same, every top-level entry | 40 | 6,452 | 6,617 |
+  | The same, every top-level entry, 4 KiB description | 40 | 10,539 | 10,705 |
+  | Fixture: 16 root commits | 1 | 1,187 | 1,352 |
+  | Fixture: 256 root commits | 1 | 11,507 | 11,668 |
+  | Fixture: 256 short paths | 256 | 30,907 | 31,075 |
+  | Fixture: 320 short paths | 320 | 38,523 | 38,688 |
+  | Fixture: 384 short paths | 384 | 46,139 | 46,309 |
+  | Fixture: 128 submodules | 129 | 13,214 | 13,378 |
+  | Fixture: nested 4 superprojects deep | 5 | 1,024 | 1,186 |
+  | Fixture: 8 roots, 20 submodules, 16 paths | 16 | 7,163 | 7,328 |
+  | Fixture: SHA-256, 16 roots | 1 | 1,571 | 1,732 |
+  | Fixture: one path of 4,095 bytes | 1 | 4,637 | 4,803 |
+
+  A short path costs about 120 bytes, a submodule about 100, and a SHA-1 root about 43 in each entry that lists it.
+- 2026-12-23 (run best guess): The whole-claim limit drops from 256 KiB to 32 KiB. The largest measured claim on a real
+  checkout is about 10 KiB. A claim of 256 KiB would not fit one stored result of 64 KiB, or the byte budget of 256 KiB
+  more than once. The limit binds approved nodes too. The shapes that cross it are about 270 short paths in one claim,
+  or about 320 submodules. The refusal says to claim fewer paths at once, which does not help a claim of one checkout
+  that holds that many submodules. The limit of 1,024 entries stays, though the whole claim is reached first. The stored result and the budget keep their
+  values. Two rules were added for them.
+- 2026-12-23 (run best guess): The limits table gained the root commits of an entry, the holder fields, the user acted
+  for, the sending agent, the anchor, a mirrored lease's ID, a mail ack's reason, an expired message's body, and the node
+  version. Each is node text the store or the log keeps. "Field size limits" is the user's decision and is unchanged. A
+  mail ack's reason is cut, since a node acks on its stream's handler, where a refusal ends the session. The run plan gave
+  a holder field 4 KiB or the field's existing cap. It is 256 bytes, since the text lands on another node's lease as who
+  took or ended it.
+- 2026-12-23 (run best guess): "Limits are constants with stated rules" said the byte budget bounds what unapproved labels
+  hold to about 125 MiB. It now names what can pass it. The snapshot rule now says that it counts one writing snapshot from
+  each node in a lease term. A node sends a snapshot on each local change, so only one that drops a lease draws on the
+  rate. It is never refused.
+- 2026-12-23 (run best guess): "What an unapproved node can store" says a release that ends a held lease is never refused.
+  A release can also end another node's lease that the caller's user may end. That one is limited, as is a release that
+  ends nothing. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): That decision also says a stored result has a total size limit, and that a replay may then
+  list fewer overlaps. Overlaps alone do not bound a result, since it can list other leases and name their holders. A
+  result over the limit loses overlaps first, then keeps only the IDs of other leases, then has its message and its own
+  lease's text cut, and last lists fewer other leases. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): A mirrored lease with an oversize field is kept as a lease the broker cannot read, under
+  its ID, and the snapshot is accepted. One whose ID is itself over 64 bytes is dropped. No claim can anchor on it,
+  since a claim's anchor has the same limit.
+- 2026-12-23 (run best guess): "Version skew" gained the older CLI. It reads `not_renewed` as a lease the broker has no
+  record of. It also gained the older unapproved node's end fact whose sidecar is missing, which counts until the node
+  upgrades.
+- 2026-12-23 (run best guess): The count of stored results per unapproved label rose from 64 to 1,024, and left the lease
+  count at 64. A count of 64 stopped a node at about 32 claim and release pairs in 7 days, while those used under a fifth
+  of the byte budget. The byte budget now binds first for small claims. A rule was added for it. The risk "Mirrored text
+  and rotated labels" now states what the new count and the sizes alone would allow.
+- 2026-12-23 (run best guess): A release or a break is not refused for the size of a holder field. It cuts the text. A
+  refused one would leave a lease claimed before the limit held for ever.
+- 2026-12-23 (run best guess): A release that ends nothing is answered without a stored result past a count or the budget.
+  A node whose release was refused would ask again on every pass. "What an unapproved node can store" says such a release
+  stays limited, and the rate still limits it. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): "Deleting a forgotten label" clears a label that has only a minimal row or a tombstone,
+  as the user decided. ADR-05 C1 keeps an identity reserved once it held authority, and a deleted label may have held
+  it, through an approval or a delegation. No carve-out covers the clear. "ADR Deviations" gained an entry for it. The clear runs the whole removal, so the next machine inherits
+  nothing. A label that was deleted and then registered again is a label in use, and is refused until it is forgotten.
+  The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): That decision says the minimal row "holds only the machine ID and uid". A label record
+  always writes its other fields too. The row keeps the label derivation beside the machine ID and uid, and leaves the
+  rest empty. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): "Ends its leases" removes the lease rows and records no end fact. A fact would name the
+  deleted label. Another node's end fact may still mention it in free text. A node that still holds such a lease gets
+  "not found" at its next renewal, and tells the holder. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): A delete also discards an approval that was made by fingerprint and is tied to the
+  label's machine, and prints it. Otherwise the machine would register again approved. Approvals that no machine has
+  presented, and machine admissions, stay.
+- 2026-12-23 (run best guess, addition): A delegation is refused for a label the broker does not know, which includes a deleted
+  one. A delegation outlives a registration, so it would pass to whatever registers under the label next. This also
+  refuses a label the broker has never seen, which was accepted before. No documented flow delegates before the node
+  runs. The Impacts entry for NIT-006 now says so.
+- 2026-12-23 (run best guess): NIT-004, NIT-006, and NIT-007 took "Superseded in part by NIT-011" markers. NIT-006 took one because its
+  text on what a forgotten label keeps no longer holds for a deleted one.
+- 2026-12-23 (run best guess): A rollback after a delete can end the reservation. The older broker drops the tombstone,
+  and the same machine registering there turns the minimal row into an ordinary unapproved row. The newer broker cannot
+  tell it apart, so no code changed. "ADR Deviations" records the path. The risk "Another host takes an expired label"
+  said "A deleted label is covered by its tombstone", with no exception. It now names both.
+- 2026-12-23 (run best guess): A tombstone records the label derivation version, per ADR-05 P5. It is one optional
+  field, so the store keeps its version.
+- 2026-12-23 (run best guess): "The sign-in page is bounded too" said "At the cap, the oldest goes". A repeat sign-in
+  writes nothing, so oldest means the earliest first sign-in, and the expiry counts from it. A person who keeps signing
+  in is dropped after 30 days and listed anew at their next sign-in.
+- 2026-12-23 (run best guess, addition): A pending admission whose issuer, sub, or email is over 256 bytes is not
+  recorded. The identity provider chooses that text, so a cap on records alone did not bound their bytes. The limits
+  table gained the row.
+- 2026-12-23 (run best guess): "Unfinished sign-ins are capped as a memory bound" says "At the cap, the oldest goes".
+  The broker keeps a sign-in in memory from its start until its form is submitted, and one cap counts them all. At the
+  cap, the oldest unfinished sign-in goes. A finished one goes only when no unfinished one is left. A finished one
+  belongs to an admitted person who has a form open, so a flood of starts from outside cannot take that form away.
+  Evicting by age alone let about 34 starts a second do it to a person who took five minutes over the form. The sign-in
+  of a person who is not admitted is removed at the callback. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess, correctness fix): "Unapproved labels are capped and expire" and "Unfinished sign-ins are
+  capped as a memory bound" each gained a "Correctness fix" line, for the two places where the code is narrower than
+  the text. A label that holds a delegation is never expired or evicted. At the sign-in cap, an unfinished sign-in goes
+  before a finished one. Neither decision's text changed.
+- 2026-12-23 (run best guess, correctness fix): "Last seen means last contact" gained a "Correctness fix" line. A
+  coworker's machine that the broker refuses while cross-user features are off lost its lapsed leases after 30 days.
+  The drop now skips that label. A skip alone was not enough, since a sweep or the node's own registration runs the
+  drop before the contact is recorded. So the drop also waits one lease term after the features come back on. The wait
+  is kept in memory, since a restart starts the grace. Recording a contact when the features come on was not chosen,
+  since `bindings` would then show a contact that never happened. The text is the user's and is unchanged.
+- 2026-12-23 (run best guess): A newer lease event replaces the queued one for the same lease. A node keeps the highest
+  revision it is given, and only a taken or ended lease writes a notice, which is a lease's last state. An end fact that
+  the broker owner clears by hand keeps its queued event, since the node may not have heard it. M3's "As built" records
+  the change.
+- 2026-12-23 (run best guess): Correction of fact. M1's "As built" said "Nothing writes a tombstone yet". M4 writes it.
+- 2026-12-23 (run best guess): "ADR Deviations" now cites ADR-05 P2 alone for expiry and eviction, since P5 governs
+  migrations. It said before "ADR-05 P2 and P5 under C1". The entry also reads a label whose delegation was revoked as
+  one that never held authority. The user rules on that reading.
+- 2026-12-23 (run best guess): The rollback entry under "ADR Deviations" and the risk "A rollback drops tombstones"
+  named one way to lose a reservation, the same machine registering on the older broker. A probe showed two more. A row
+  beside a tombstone needs no registration there, and a tombstone alone leaves nothing. Both texts now name them.
+- 2026-12-23 (run best guess): Seven entries of this log appeared twice. The second copy of each was removed.
+- 2026-12-23 (run best guess): "Risks" gained what the run leaves open: slow writes near the byte bounds, a write on
+  each sign-in past 1,000 accounts, and the memory that snapshots hold.
+- 2026-12-23 (run best guess): Amended M4's check on a delete and a rollback. It said "After a delete and a rollback to
+  an older broker, a different machine that derives the label is still refused". That holds in one of the three rollback
+  states that "ADR Deviations" lists, the one where the minimal row is all that is left. A probe showed the other two
+  lose the reservation.
+- 2026-12-23 (run best guess): Correction of fact in the third "ADR Deviations" entry. The reason now says that the
+  store version stayed at 2.0. The replaced lines said: - ADR-05 P2, no carve-out: a rollback to an older broker drops
+  the tombstone on that broker's first write. The newer
+- 2026-12-23 (run best guess): Correction of fact in the third "ADR Deviations" entry. A row beside a tombstone stays
+  reserved when the label was approved or forgotten again. Not every label in these states held authority, since a
+  forget accepts a label that was never approved. The replaced lines said: registered again, becomes an ordinary
+  unapproved row with no registration on the older broker. The newer broker can then expire or evict it. A tombstone
+  alone, where that row had already expired or been evicted, leaves nothing, and any machine can take the label at
+  once. Each such label held authority before the delete, so this breaks the first entry's "An unapproved label never
+  held authority" for it. Amended 2026-12-23; see Decision Log.
+- 2026-12-23 (run best guess): Correction of fact. The entry of this date on lease events said "only a taken or ended
+  lease writes a notice". A live state after a lapse writes one too. The replacement of a queued event relies on no
+  caller queuing a live lease.
 
 ## References
 
 - `spec/bugs/20261220-registration-grows-store-without-bound.md`
 - ADR-01: the broker never connects to a machine, so a limit only refuses or closes what a node opened
-- ADR-05: an identifier is never reassigned, except under C1. "A deleted label leaves a tombstone" and the ADR Deviations entry cover the
-  collision that a removed row no longer detects
+- ADR-05: an identifier is never reassigned, except under C1. "ADR Deviations" lists where a label can be reassigned
+  without it: a second delete, and a rollback after a delete. "A deleted label leaves a tombstone" covers the collision
+  that a removed row no longer detects
 - `spec/bugs/20261221-pending-admission-rewrites-store.md`
 - ADR-08: removing authority needs a proof no session can make, so delete is a broker-host command

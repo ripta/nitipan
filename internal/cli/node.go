@@ -177,7 +177,12 @@ func (a *app) runBroker() error {
 
 	defer store.Close()
 
-	b := broker.New(brokerConfig(cfg, store, path, slog.New(slog.NewTextHandler(a.deps.Stderr, nil))))
+	conf, err := brokerConfig(cfg, store, path, slog.New(slog.NewTextHandler(a.deps.Stderr, nil)))
+	if err != nil {
+		return err
+	}
+
+	b := broker.New(conf)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -187,8 +192,16 @@ func (a *app) runBroker() error {
 
 // brokerConfig turns the broker's config file into the broker's own config, over a store opened at
 // storePath. Everything the broker takes from the file passes through here.
-func brokerConfig(cfg config.Broker, store *broker.Store, storePath string, logger *slog.Logger) broker.Config {
+func brokerConfig(cfg config.Broker, store *broker.Store, storePath string,
+	logger *slog.Logger) (broker.Config, error) {
+	proxies, err := cfg.ProxyRanges()
+	if err != nil {
+		return broker.Config{}, err
+	}
+
 	out := broker.Config{
+		TrustedProxies: proxies,
+
 		Store:       store,
 		AdminSocket: broker.AdminSocketPath(storePath),
 		Version:     version.Version,
@@ -207,7 +220,7 @@ func brokerConfig(cfg config.Broker, store *broker.Store, storePath string, logg
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // daemonInput describes this nitipan for the LaunchAgent text.

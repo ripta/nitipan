@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,6 +381,63 @@ func TestRenewPrintsTheNewExpiry(t *testing.T) {
 
 	gone := tm.m1.w.run(tm.c1, "renew", "01H0000000000000000000000Z")
 	wantStatus(t, gone, exitcode.NoSuchLease)
+}
+
+// TestARenewalTheBrokerDidNotMakeIsNotReportedAsALostLease catches the new result code read as a lease
+// the broker has no record of.
+func TestARenewalTheBrokerDidNotMakeIsNotReportedAsALostLease(t *testing.T) {
+	tm := newTwoMachines(t)
+	res := tm.claim1("--scope", "svc")
+	wantStatus(t, res, exitcode.OK)
+
+	tm.f.notRenewed.Store(true)
+
+	renew := tm.m1.w.run(tm.c1, "renew")
+	wantStatus(t, renew, exitcode.CouldNotVerify)
+	wantContains(t, "stderr", renew.Stderr, leaseIDIn(t, res.Stdout), "was not renewed", "not lost")
+	wantAbsent(t, "stderr", renew.Stderr, "no record")
+}
+
+type longNameTest struct {
+	Name string
+
+	// Setup runs before the command under test, when it needs a lease.
+	Setup []string
+	Args  []string
+}
+
+var longNameTests = []longNameTest{
+	{Name: "a wider claim", Args: []string{"acquire", "--reach", "user", "--scope", "svc"}},
+	{Name: "a machine claim", Args: []string{"acquire", "--scope", "svc"}},
+	{Name: "an advertisement", Setup: []string{"acquire", "--scope", "svc"}, Args: []string{"advertise"}},
+	{Name: "a request", Args: []string{"request", "01JZZZZZZZZZZZZZZZZZZZZZZZ", "--scope", "svc"}},
+}
+
+// TestAnOverLongNameIsRefusedBeforeAnythingIsTaken catches a name the broker would refuse that the CLI
+// accepts, takes a machine lease with, and keeps for every later claim.
+func TestAnOverLongNameIsRefusedBeforeAnythingIsTaken(t *testing.T) {
+	// The cases share one rig, since a rig starts two machines. Each compares the leases with what they
+	// were before its own command, so a lease an earlier case set up does not matter.
+	tm := newTwoMachines(t)
+	tm.m1.w.cwd = tm.repo1
+
+	for _, test := range longNameTests {
+		t.Run(test.Name, func(t *testing.T) {
+			if test.Setup != nil {
+				wantStatus(t, tm.m1.w.run(tm.c1, test.Setup...), exitcode.OK)
+			}
+
+			before := tm.m1.w.run(tm.c1, "list").Stdout
+
+			res := tm.m1.w.run(tm.c1, append(test.Args, "--name", strings.Repeat("n", wire.MaxHolderField+1))...)
+			wantStatus(t, res, exitcode.Usage)
+			wantContains(t, "stderr", res.Stderr, "--name", "256")
+
+			if after := tm.m1.w.run(tm.c1, "list").Stdout; after != before {
+				t.Errorf("the refused command changed the leases:\n%s", after)
+			}
+		})
+	}
 }
 
 func TestTypedNameReleasesTheCallersLease(t *testing.T) {

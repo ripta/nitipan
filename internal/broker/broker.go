@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,11 +93,23 @@ type Config struct {
 	// Clock paces terms. Default: CLOCK_MONOTONIC.
 	Clock monoclock.Clock
 
-	// Now is wall-clock time, used for display fields in the store. Default: time.Now.
+	// Awake is a clock that stops while the host sleeps, where Clock keeps counting. The difference
+	// between them is how the broker sees a sleep. Default: Go's monotonic clock, or Clock itself when
+	// Clock is injected, so that no sleep is seen.
+	Awake monoclock.Clock
+
+	// Now is wall-clock time, used for the times the store holds. Default: time.Now.
 	Now func() time.Time
+
+	// Limits bound what a host nobody approved can make the broker keep and do. Default: DefaultLimits.
+	Limits Limits
 
 	// Version is the broker's build version.
 	Version string
+
+	// TrustedProxies are the address ranges whose X-Forwarded-For the rate limits believe. Empty
+	// counts every connection by its own address.
+	TrustedProxies []netip.Prefix
 
 	// DerivationFloor is the lowest root-set derivation a user claim may carry. Default:
 	// DefaultDerivationFloor.
@@ -138,7 +151,22 @@ type Broker struct {
 	g          *gstate
 	dl         map[string]time.Duration
 	graceUntil time.Duration
-	lastSweep  time.Duration
+
+	// unseenFrom is when lapsed leases may be dropped again after cross-user features came back on. It is
+	// kept in memory, since a restart starts the grace above.
+	unseenFrom time.Duration
+
+	// lastMono and lastAwake are the two clocks at the last sweep, and lastSave is when the sweeper last
+	// wrote last-contact times.
+	lastMono, lastAwake, lastSave time.Duration
+
+	contacts  contactTracker
+	presented presentations
+	limits    limiter
+
+	// seq numbers events across all nodes. A node remembers the IDs it has handled for as long as it
+	// runs, so an ID never repeats when the broker drops a node's state and builds it again.
+	seq int
 
 	failOnce sync.Once
 	failed   error
@@ -154,8 +182,7 @@ type nodeState struct {
 
 	stream *streamState
 
-	queue   []queued
-	nextSeq int
+	queue []queued
 
 	user, host string
 
@@ -183,6 +210,9 @@ type nodeState struct {
 type queued struct {
 	seq   int
 	event wire.Event
+
+	// lease is the lease a lease event carries the state of, and empty for every other event.
+	lease string
 }
 
 type streamState struct {
@@ -207,9 +237,19 @@ func New(cfg Config) *Broker {
 		cfg.Keepalive = DefaultKeepalive
 	}
 
+	if cfg.Awake == nil {
+		cfg.Awake = cfg.Clock
+	}
+
 	if cfg.Clock == nil {
 		cfg.Clock = monoclock.System{}
 	}
+
+	if cfg.Awake == nil {
+		cfg.Awake = awakeClock{start: time.Now()}
+	}
+
+	cfg.Limits = cfg.Limits.withDefaults()
 
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -236,11 +276,13 @@ func New(cfg Config) *Broker {
 	}
 
 	b := &Broker{
-		cfg:   cfg,
-		store: cfg.Store,
-		boot:  hex.EncodeToString(boot[:]),
-		nodes: map[NodeKey]*nodeState{},
-		done:  make(chan struct{}),
+		cfg:      cfg,
+		store:    cfg.Store,
+		boot:     hex.EncodeToString(boot[:]),
+		nodes:    map[NodeKey]*nodeState{},
+		contacts: newContactTracker(),
+		limits:   newLimiter(),
+		done:     make(chan struct{}),
 	}
 
 	// The client fetches the provider's discovery document on the first sign-in, so a provider that is down
@@ -283,14 +325,23 @@ func (b *Broker) fail(err error) {
 	})
 }
 
+// errUnchanged is what fn returns to commit when it changed nothing, so the store is not written.
+var errUnchanged = errors.New("nothing to write")
+
 // commit applies fn to a copy of the state, persists the copy, and swaps it in. A failed write is
 // fatal, and the change is not visible. The caller holds b.mu, and acks only after commit returns.
+//
+// Presentation times fold in before fn, so fn sees the latest ones. Contact times fold in after it, so
+// they reach a row fn creates.
 func (b *Broker) commit(fn func(*Data) error) error {
 	next := b.store.Data().clone()
+	b.presented.fold(next)
 
 	if err := fn(next); err != nil {
 		return err
 	}
+
+	folded := b.contacts.fold(next)
 
 	if err := b.store.Persist(next); err != nil {
 		b.fail(err)
@@ -299,6 +350,8 @@ func (b *Broker) commit(fn func(*Data) error) error {
 	}
 
 	b.store.Swap(next)
+	b.contacts.saved(folded)
+	b.presented.saved()
 
 	return nil
 }
@@ -434,6 +487,19 @@ func nodeKeyOf(r *http.Request) (NodeKey, bool) {
 	return NodeKey{MachineID: machine, UID: uid}, err == nil && machine != ""
 }
 
+// stillRegisteredLocked rechecks what authed checked, and answers the refusal. authed releases the lock
+// before the handler runs, so a forget or an eviction can remove the node in between. A handler that
+// wrote then would bring back what the removal dropped.
+func (b *Broker) stillRegisteredLocked(w http.ResponseWriter, r *http.Request, key NodeKey) bool {
+	if rec, ok := b.store.Data().Nodes[key.String()]; ok && sameKey(rec, keyHash(bearer(r))) {
+		return true
+	}
+
+	writeErr(w, http.StatusUnauthorized, wire.CodeUnauthorized, "the instance key does not match the one registered for this node")
+
+	return false
+}
+
 // authed refuses a request unless its bearer key matches the key registered for the machine ID and
 // uid in its headers, and the label acts in a scope. See scopeRefusalLocked for which labels act in none.
 func (b *Broker) authed(next nodeHandler) http.HandlerFunc {
@@ -476,6 +542,16 @@ func (b *Broker) checkKey(k NodeKey, presented string) bool {
 	return subtle.ConstantTimeCompare([]byte(rec.KeyHash), []byte(keyHash(presented))) == 1
 }
 
+// refuseOversize answers a registration that carries a field over its limit, and reports whether it did.
+func (b *Broker) refuseOversize(w http.ResponseWriter, req wire.Register) bool {
+	limit := b.cfg.Limits.RegistrationField
+
+	return refuseOversizeText(w, []textField{
+		{"machine ID", req.MachineID, limit}, {"host name", req.Host, limit}, {"user name", req.User, limit},
+		{"node version", req.NodeVersion, limit},
+	})
+}
+
 func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req wire.Register
 
@@ -496,56 +572,86 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if b.refuseOversize(w, req) {
+		return
+	}
+
 	nk := NodeKey{MachineID: req.MachineID, UID: req.UID}
 	label := b.cfg.Derive(req.MachineID, req.UID)
+	hash := keyHash(key)
+	source := b.sourceOf(r)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if row, seen := b.store.Data().Labels[label]; seen && (row.MachineID != req.MachineID || row.UID != req.UID) {
+	// The limit comes before anything that may write, the sweep included.
+	if b.limitRegistrationLocked(w, label, nk, hash, source) {
+		return
+	}
+
+	b.sweepLocked()
+
+	if held, ok := b.labelHolderLocked(label, nk); ok {
 		now := LabelRecord{MachineID: req.MachineID, UID: req.UID, Host: req.Host, User: req.User}
 
-		writeErr(w, http.StatusConflict, wire.CodeLabelConflict, fmt.Sprintf("label %q is derived by both %s and %s: %v",
-			label, describeMachine(row), describeMachine(now), ErrLabelCollision))
+		writeErr(w, http.StatusConflict, wire.CodeLabelConflict, b.collisionLocked(label, held, now))
 
 		return
 	}
 
-	ns := b.node(nk)
+	// The node's state is looked up and not created, so a refused registration leaves none behind.
+	ns := b.nodes[nk]
 	reg, registered := b.store.Data().Nodes[nk.String()]
-	hash := keyHash(key)
 
 	// A key the user approved before it arrived pins on arrival, and replaces whatever key holds the label.
+	// An approval that named no label pins too, but replaces no other node's key.
 	pin := b.store.Data().Pins[label]
 	awaited := pin.PinnedHash == "" && pin.Awaiting != "" && fingerprintMatches(hash, pin.Awaiting)
+	adv := b.matchAdvanceLocked(label, nk, hash)
+	approve := awaited || adv.approves
 
-	var err error
-
-	if !awaited {
-		err = b.cfg.KeyPolicy(KeyInput{
+	if !approve {
+		err := b.cfg.KeyPolicy(KeyInput{
 			Registered: registered,
 			Same:       registered && sameKey(reg, hash),
-			StreamLive: b.live(ns),
+			StreamLive: ns != nil && b.live(ns),
 			Pinned:     pin.PinnedHash != "",
 		})
+		if err != nil {
+			b.noteAdvanceLocked(adv)
+			writeErr(w, http.StatusConflict, wire.CodeKeyConflict, fmt.Sprintf("node %s: %v", nk, err))
+
+			return
+		}
 	}
 
-	if err != nil {
-		writeErr(w, http.StatusConflict, wire.CodeKeyConflict, fmt.Sprintf("node %s: %v", nk, err))
+	var victims []string
 
-		return
+	if !approve && !adv.covered && b.newLabelLocked(label) {
+		var ok bool
+
+		victims, ok = b.evictionLocked()
+		if !ok {
+			b.noteAdvanceLocked(adv)
+
+			writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, fmt.Sprintf("the broker holds its limit of %d "+
+				"unapproved machine labels, and none can be evicted now. %s", b.cfg.Limits.UnapprovedLabels, howToAdmit(hash)))
+
+			return
+		}
 	}
 
-	if registered && !sameKey(reg, hash) && ns.stream != nil {
+	if registered && !sameKey(reg, hash) && ns != nil && ns.stream != nil {
 		ns.stream.cancel()
 	}
 
-	if err := b.recordRegistrationLocked(req, label, hash, awaited); err != nil {
+	if err := b.recordRegistrationLocked(req, label, hash, approve, victims, adv); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, wire.CodeUnavailable, err.Error())
 
 		return
 	}
 
+	ns = b.node(nk)
 	ns.user, ns.host = req.User, req.Host
 	ns.conn++
 	ns.mailReported = false
@@ -570,55 +676,185 @@ func (b *Broker) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// recordRegistrationLocked stores a node's registration under its label. An awaited key was approved on
-// the broker host, so it pins and binds to the owner in the same commit. A store whose owner record is
-// missing pins it alone.
-func (b *Broker) recordRegistrationLocked(req wire.Register, label, hash string, awaited bool) error {
+// limitRegistrationLocked charges a registration nobody approved against the limits. It refuses one
+// over a limit, and then reports true.
+func (b *Broker) limitRegistrationLocked(w http.ResponseWriter, label string, nk NodeKey, hash string, source netip.Addr) bool {
+	if b.exemptLocked(label, nk, hash) {
+		return false
+	}
+
+	wait := b.takeRegistrationLocked(source)
+	if wait <= 0 {
+		return false
+	}
+
+	refuseOverLimit(w, hash, wait)
+
+	return true
+}
+
+// howToAdmit tells a refused machine how the broker's owner lets it in past the limits.
+func howToAdmit(hash string) string {
+	fp := wire.Fingerprint(hash)
+
+	return fmt.Sprintf("On the broker host, approve this machine with 'nitipan broker approve %s', or admit it with "+
+		"'nitipan broker admit-machine %s'", fp, fp)
+}
+
+// exemptLocked reports whether a registration is held to no rate limit: its key is approved, approved
+// in advance, or admitted, for this one machine.
+//
+// The same key under another machine ID counts as unapproved. It reads only, so it may run before the
+// sweep.
+func (b *Broker) exemptLocked(label string, nk NodeKey, hash string) bool {
+	if _, held := b.labelHolderLocked(label, nk); held {
+		return false
+	}
+
+	switch pin := b.store.Data().Pins[label]; {
+	case pin.PinnedHash != "":
+		return pin.PinnedHash == hash
+	case pin.Awaiting != "" && fingerprintMatches(hash, pin.Awaiting):
+		return true
+	}
+
+	return b.matchAdvanceLocked(label, nk, hash).covered
+}
+
+// refuseOverLimit answers a registration over a rate limit.
+//
+// The status is one that neither the node nor an ingress reads as anything but "not now": the node
+// gives 401, 403, and 404 meanings of their own, and some ingresses retry a 503 themselves.
+func refuseOverLimit(w http.ResponseWriter, hash string, wait time.Duration) {
+	seconds := int((wait + time.Second - 1) / time.Second)
+
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeErr(w, http.StatusTooManyRequests, wire.CodeUnavailable, fmt.Sprintf("the broker limits how often a machine nobody "+
+		"approved may register, and this one is over the limit. It may try again in %d s. %s", seconds, howToAdmit(hash)))
+}
+
+// labelHolderLocked returns the machine that already has the label, when it is not nk. A deleted label's
+// tombstone holds it as its row did.
+func (b *Broker) labelHolderLocked(label string, nk NodeKey) (LabelRecord, bool) {
+	d := b.store.Data()
+
+	if row, ok := d.Labels[label]; ok && (row.MachineID != nk.MachineID || row.UID != nk.UID) {
+		return row, true
+	}
+
+	if t, ok := d.Tombstones[label]; ok && (t.MachineID != nk.MachineID || t.UID != nk.UID) {
+		return LabelRecord{MachineID: t.MachineID, UID: t.UID}, true
+	}
+
+	return LabelRecord{}, false
+}
+
+// collisionLocked says why a machine may not register under a label another machine holds.
+func (b *Broker) collisionLocked(label string, held, now LabelRecord) string {
+	if knownLabel(b.store.Data(), label) {
+		return fmt.Sprintf("label %q is derived by both %s and %s: %v", label, describeMachine(held), describeMachine(now),
+			ErrLabelCollision)
+	}
+
+	return fmt.Sprintf("label %q is derived by both the machine of a deleted label (machine %s, uid %d) and %s: %v. To free the "+
+		"label, run 'nitipan broker delete %s' on the broker host", label, held.MachineID, held.UID, describeMachine(now),
+		ErrLabelCollision, label)
+}
+
+// recordRegistrationLocked stores a node's registration under its label, and removes the labels it
+// evicts in the same commit. An approved key was approved on the broker host, so it pins and binds to the
+// owner in that commit too. A store whose owner record is missing pins it alone.
+//
+// A registration that changes nothing stored writes nothing. The times it would move, last contact and
+// last presentation, stay in memory until a save carries them.
+func (b *Broker) recordRegistrationLocked(req wire.Register, label, hash string, approve bool, victims []string,
+	adv advanceMatch) error {
 	nk := NodeKey{MachineID: req.MachineID, UID: req.UID}
 	owner, hasOwner := b.ownerLocked()
 
 	var (
 		next    *gstate
 		senders []string
+		gone    removedLabels
 	)
 
-	if awaited && hasOwner {
+	if (approve && hasOwner) || len(victims) > 0 {
 		next = b.g.clone()
 	}
 
-	err := b.commit(func(d *Data) error {
-		d.Nodes[nk.String()] = NodeRecord{KeyHash: hash, Label: label, MailCap: req.MailCapability, HTTPS: req.HTTPS}
-		notePending(d, label, hash, b.cfg.Now())
+	now := b.cfg.Now()
+	b.contacts.touch(label, now)
 
-		d.Labels[label] = LabelRecord{
-			MachineID:  req.MachineID,
-			UID:        req.UID,
-			Host:       req.Host,
-			User:       req.User,
-			Derivation: LabelDerivation,
-			LastSeen:   b.cfg.Now(),
+	err := b.commit(func(d *Data) error {
+		changed := approve || len(victims) > 0 || adv.changes()
+
+		if len(victims) > 0 {
+			gone = removeLabelsInto(d, next, victims)
 		}
 
-		noteScheme(d, hash, req.HTTPS)
+		adv.recordInto(d)
+
+		node := NodeRecord{KeyHash: hash, Label: label, MailCap: req.MailCapability, HTTPS: req.HTTPS}
+		if d.Nodes[nk.String()] != node {
+			d.Nodes[nk.String()] = node
+			changed = true
+		}
+
+		if notePending(d, label, hash, now) {
+			changed = true
+		}
+
+		row := LabelRecord{MachineID: req.MachineID, UID: req.UID, Host: req.Host, User: req.User, Derivation: LabelDerivation}
+
+		old, seen := d.Labels[label]
+		old.LastSeen = time.Time{}
+
+		if !seen || old != row {
+			changed = true
+		}
+
+		row.LastSeen = now
+		d.Labels[label] = row
+
+		if noteScheme(d, hash, req.HTTPS) {
+			changed = true
+		}
+
+		if !changed {
+			return errUnchanged
+		}
 
 		switch {
-		case next != nil:
-			senders = b.bindInto(d, next, label, owner, hash, b.cfg.Now())
-
-			return next.encode(d)
-		case awaited:
+		case approve && hasOwner:
+			senders = b.bindInto(d, next, label, owner, hash, now)
+		case approve:
 			d.Pins[label] = PinRecord{PinnedHash: hash}
+			consumeAdvanceInto(d, hash)
+		}
+
+		if next == nil {
+			return nil
+		}
+
+		return next.encode(d)
+	})
+
+	switch {
+	case errors.Is(err, errUnchanged):
+		if b.store.Data().Pins[label].PinnedHash == "" {
+			b.presented.touch(label, hash, now)
 		}
 
 		return nil
-	})
-	if err != nil {
+	case err != nil:
 		return err
 	}
 
 	if next != nil {
 		b.g = next
 	}
+
+	b.removedLocked(gone)
 
 	for _, l := range senders {
 		b.wakeSendersLocked(l)
@@ -636,8 +872,8 @@ const (
 
 // noteScheme records the scheme a key reported at registration. Only an https mark gives way, to http.
 // A key that once crossed plain HTTP, or came from a store before scheme reports, keeps its mark, since it
-// may have been read on a plain hop. It runs inside a commit.
-func noteScheme(d *Data, hash string, https bool) {
+// may have been read on a plain hop. It reports whether the mark changed. It runs inside a commit.
+func noteScheme(d *Data, hash string, https bool) bool {
 	cur, seen := d.KeySchemes[hash]
 
 	switch {
@@ -646,6 +882,10 @@ func noteScheme(d *Data, hash string, https bool) {
 	case !https && (!seen || cur == schemeHTTPS):
 		d.KeySchemes[hash] = schemeHTTP
 	}
+
+	now, marked := d.KeySchemes[hash]
+
+	return marked != seen || now != cur
 }
 
 func sameKey(rec NodeRecord, hash string) bool {
@@ -660,8 +900,14 @@ func (b *Broker) handleHeartbeat(w http.ResponseWriter, r *http.Request, key Nod
 	}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
+
+	b.touchLocked(key)
 	b.beatIfStreaming(b.node(key))
-	b.mu.Unlock()
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -673,7 +919,18 @@ func (b *Broker) handleSnapshot(w http.ResponseWriter, r *http.Request, key Node
 		return
 	}
 
+	req.Leases = b.boundMirrors(req.Leases)
+
 	b.mu.Lock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		b.mu.Unlock()
+
+		return
+	}
+
+	// The contact comes first, so the sweep below cannot expire the node that is calling.
+	b.touchLocked(key)
 
 	ns := b.node(key)
 	ns.snapshot = req.Leases
@@ -685,7 +942,14 @@ func (b *Broker) handleSnapshot(w http.ResponseWriter, r *http.Request, key Node
 
 	b.sweepLocked()
 
-	mine := b.afterSnapshot(key, req.Acked)
+	mine, dropped := b.afterSnapshot(key, req.Acked)
+
+	// A snapshot is never refused. One that drops a lease writes the store, so it draws on the rate that
+	// other calls share. One that changes nothing draws nothing, since a node sends one on each local change.
+	if dropped {
+		b.spendWriteLocked(r, key)
+	}
+
 	overlaps := b.overlapsForNode(key)
 	b.mu.Unlock()
 
@@ -706,11 +970,14 @@ func (b *Broker) handleAck(w http.ResponseWriter, r *http.Request, key NodeKey) 
 	}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		return
+	}
 
 	ns := b.node(key)
 	ns.queue = removeEvent(ns.queue, req.EventID)
-
-	b.mu.Unlock()
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -764,6 +1031,13 @@ func (b *Broker) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if limit := b.cfg.Limits.PairingHash; len(req.PairingHash) > limit {
+		writeErr(w, http.StatusRequestEntityTooLarge, wire.CodeTooLarge,
+			fmt.Sprintf("the pairing hash is %d bytes, and the limit is %d", len(req.PairingHash), limit))
+
+		return
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -786,6 +1060,12 @@ func (b *Broker) handlePair(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
+	if b.refuseWriteLocked(w, r, key) {
+		return
+	}
+
+	b.contacts.touch(rec.Label, b.cfg.Now())
 
 	err := b.commit(func(d *Data) error {
 		d.PairingCodes[rec.Label] = PairingCodeRecord{Hash: req.PairingHash, KeyHash: hash, ExpiresAt: b.cfg.Now().Add(PairingCodeExpiry)}
@@ -815,6 +1095,14 @@ func (b *Broker) handleStream(w http.ResponseWriter, r *http.Request, key NodeKe
 	st := &streamState{cancel: cancel, wake: make(chan struct{}, 1), keyHash: keyHash(bearer(r))}
 
 	b.mu.Lock()
+
+	if !b.stillRegisteredLocked(w, r, key) {
+		b.mu.Unlock()
+
+		return
+	}
+
+	b.touchLocked(key)
 
 	ns := b.node(key)
 	if ns.stream != nil {
@@ -890,9 +1178,11 @@ func (b *Broker) flush(w http.ResponseWriter, key NodeKey, sent int) (int, error
 
 	var out []queued
 
-	for _, q := range b.node(key).queue {
-		if q.seq > sent {
-			out = append(out, q)
+	if ns, ok := b.nodes[key]; ok {
+		for _, q := range ns.queue {
+			if q.seq > sent {
+				out = append(out, q)
+			}
 		}
 	}
 
@@ -934,10 +1224,10 @@ func (b *Broker) enqueueLocked(key NodeKey, kind string, data any) (string, erro
 	}
 
 	ns := b.node(key)
-	ns.nextSeq++
+	b.seq++
 
-	ev := wire.Event{ID: b.boot + "." + strconv.Itoa(ns.nextSeq), Kind: kind, Data: raw}
-	ns.queue = append(ns.queue, queued{seq: ns.nextSeq, event: ev})
+	ev := wire.Event{ID: b.boot + "." + strconv.Itoa(b.seq), Kind: kind, Data: raw}
+	ns.queue = append(ns.queue, queued{seq: b.seq, event: ev})
 
 	if ns.stream != nil {
 		select {
@@ -954,9 +1244,12 @@ func (b *Broker) Unacked(key NodeKey) []wire.Event {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	out := make([]wire.Event, 0, len(b.node(key).queue))
-	for _, q := range b.node(key).queue {
-		out = append(out, q.event)
+	out := []wire.Event{}
+
+	if ns, ok := b.nodes[key]; ok {
+		for _, q := range ns.queue {
+			out = append(out, q.event)
+		}
 	}
 
 	return out
@@ -1058,7 +1351,7 @@ func (b *Broker) serveOn(ctx context.Context, ln net.Listener, certFile, keyFile
 
 	errc := make(chan error, 1)
 
-	go b.RunSweeper(base, max(b.cfg.Term/10, 10*time.Millisecond))
+	go b.RunSweeper(base, b.sweepEvery())
 
 	if b.cfg.AdminSocket != "" {
 		go func() {

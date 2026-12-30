@@ -175,7 +175,12 @@ func refusePlain(stateDir string) error {
 // Pair sends the hash of a pairing code to the broker under the node's key, through the same address
 // rules, CA file, and plain-HTTP refusal the node itself uses. It returns the label the broker says the
 // code binds. The broker ties the code to the key, so the node must have registered the key first.
-func Pair(ctx context.Context, cfg config.Node, stateDir, machineID string, uid int, pairingHash string) (string, error) {
+//
+// It then records when the code expires, so a waiting node keeps registering until then. The time comes
+// from now, read before the call, so it is no later than the expiry the broker sets. An error that wraps
+// ErrPairingWindow comes with the label: the broker holds the code, and only that record failed.
+func Pair(ctx context.Context, cfg config.Node, stateDir, machineID string, uid int, pairingHash string,
+	now func() time.Time) (string, error) {
 	base, https, httpClient, err := brokerHTTP(cfg)
 	if err != nil {
 		return "", err
@@ -194,9 +199,15 @@ func Pair(ctx context.Context, cfg config.Node, stateDir, machineID string, uid 
 
 	cl := &client{base: base, http: httpClient, key: key, machineID: machineID, uid: uid}
 
+	expires := now().Add(wire.PairingCodeExpiry)
+
 	var ans wire.Paired
 	if err := cl.call(ctx, wire.PathPair, wire.Pair{Version: wire.Current, PairingHash: pairingHash}, &ans); err != nil {
 		return "", err
+	}
+
+	if err := writePairingWindow(stateDir, expires); err != nil {
+		return ans.Label, fmt.Errorf("%w: %w", ErrPairingWindow, err)
 	}
 
 	return ans.Label, nil

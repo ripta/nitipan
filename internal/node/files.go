@@ -172,7 +172,10 @@ func Fingerprint(dir string) (string, error) {
 }
 
 // Rekey generates a new instance key for a forgotten label. It removes the old key and generates a
-// fresh random one.
+// fresh random one. A pairing code belongs to the key that sent it, so its window goes too.
+//
+// An error that wraps ErrPairingWindowKept means the new key is in place and only the window stayed.
+// Anything can sit at its path, so it must not stop a rekey.
 func Rekey(dir string) error {
 	path := filepath.Join(dir, keyName)
 
@@ -180,9 +183,15 @@ func Rekey(dir string) error {
 		return fmt.Errorf("removing the old key: %w", err)
 	}
 
-	_, err := LoadKey(dir)
+	if _, err := LoadKey(dir); err != nil {
+		return err
+	}
 
-	return err
+	if err := removePairingWindow(dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrPairingWindowKept, err)
+	}
+
+	return nil
 }
 
 // RecordCrossUserEnabled persists that cross-user features are enabled on the broker. Once set, the

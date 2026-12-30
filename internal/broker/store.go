@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -119,6 +120,56 @@ type Data struct {
 	// PairingCodes maps each label to its active pairing code: the code's hash, the hash of the pending key
 	// that sent it, and its expiry.
 	PairingCodes map[string]PairingCodeRecord `json:"pairing_codes,omitempty"`
+
+	// The four fields below came after 2.0 and do not raise the version. A broker rolled back to an
+	// older build drops them on its next write.
+	//
+	// Losing the first three is safe. Losing a tombstone is not, so a deleted label also keeps a minimal
+	// row, which an older build honors as a collision.
+
+	// AdvanceApprovals and MachineAdmissions hold, by fingerprint, the keys the owner approved or
+	// admitted before the broker knew which label would present them.
+	AdvanceApprovals  map[string]AdvanceRecord `json:"advance_approvals,omitempty"`
+	MachineAdmissions map[string]AdvanceRecord `json:"machine_admissions,omitempty"`
+
+	// ContactStamped is when every label's last contact was stamped, on the first start of a build that
+	// expires labels. It is absent again after an older broker wrote the store, so the next start stamps
+	// again, which only delays expiry.
+	ContactStamped time.Time `json:"contact_stamped,omitzero"`
+
+	// Tombstones holds each deleted label's machine, so no other machine can take the label.
+	Tombstones map[string]TombstoneRecord `json:"tombstones,omitempty"`
+}
+
+// AdvanceRecord is one approval or admission that names no label.
+type AdvanceRecord struct {
+	At time.Time `json:"at"`
+
+	// Machine is the one machine the entry covers: the first that presented a matching key. It is nil
+	// until one did.
+	Machine *MachineRef `json:"machine,omitempty"`
+
+	// Refused maps each label the entry matched and did not apply to, to why. Such a label stays refused
+	// even if its node's key later becomes the matching one, since the holder of a key picks the machine
+	// ID it registers with.
+	Refused map[string]string `json:"refused,omitempty"`
+}
+
+// MachineRef names one machine and OS user.
+type MachineRef struct {
+	MachineID string `json:"machine_id"`
+	UID       int    `json:"uid"`
+}
+
+// TombstoneRecord is the machine of a deleted label.
+type TombstoneRecord struct {
+	MachineID string `json:"machine_id"`
+	UID       int    `json:"uid"`
+
+	// Derivation names the label derivation that produced the label, as its row did.
+	Derivation int `json:"derivation,omitempty"`
+
+	DeletedAt time.Time `json:"deleted_at"`
 }
 
 // PinRecord is the approval state of one label.
@@ -306,6 +357,9 @@ func newData() *Data {
 		Conversations:     map[string]ConversationRecord{},
 		KeySchemes:        map[string]string{},
 		PairingCodes:      map[string]PairingCodeRecord{},
+		AdvanceApprovals:  map[string]AdvanceRecord{},
+		MachineAdmissions: map[string]AdvanceRecord{},
+		Tombstones:        map[string]TombstoneRecord{},
 	}
 }
 
@@ -375,7 +429,23 @@ func (d *Data) clone() *Data {
 		out.PairingCodes[k] = v
 	}
 
+	out.AdvanceApprovals = cloneAdvance(d.AdvanceApprovals)
+	out.MachineAdmissions = cloneAdvance(d.MachineAdmissions)
+	out.Tombstones = maps.Clone(d.Tombstones)
+
 	return &out
+}
+
+// cloneAdvance copies the entries and their refusal maps. A Machine is never changed once set.
+func cloneAdvance(m map[string]AdvanceRecord) map[string]AdvanceRecord {
+	out := make(map[string]AdvanceRecord, len(m))
+
+	for k, v := range m {
+		v.Refused = maps.Clone(v.Refused)
+		out[k] = v
+	}
+
+	return out
 }
 
 // Migration turns the bytes of a store at one major into the bytes of the next major. now is the store's
@@ -410,6 +480,9 @@ type Store struct {
 	lock *os.File
 	opts StoreOptions
 	data *Data
+
+	// writes counts the store files written, so a test can tell a write from none.
+	writes atomic.Int64
 }
 
 const (
@@ -512,6 +585,7 @@ func (s *Store) load() error {
 
 		if s.ownsUsers() {
 			assignOwner(d, s.opts.Now())
+			d.ContactStamped = s.opts.Now()
 		}
 
 		if err := s.Persist(d); err != nil {
@@ -586,6 +660,13 @@ func (s *Store) load() error {
 		}
 	}
 
+	// Expiry judges a label by its last contact, which an earlier build set only at registration. Every
+	// label starts a full expiry period here.
+	if s.ownsUsers() && d.ContactStamped.IsZero() {
+		stampContacts(&d, s.opts.Now())
+		dirty = true
+	}
+
 	if dirty {
 		return s.Persist(&d)
 	}
@@ -650,6 +731,18 @@ func (d *Data) fillMaps() {
 	if d.PairingCodes == nil {
 		d.PairingCodes = map[string]PairingCodeRecord{}
 	}
+
+	if d.AdvanceApprovals == nil {
+		d.AdvanceApprovals = map[string]AdvanceRecord{}
+	}
+
+	if d.MachineAdmissions == nil {
+		d.MachineAdmissions = map[string]AdvanceRecord{}
+	}
+
+	if d.Tombstones == nil {
+		d.Tombstones = map[string]TombstoneRecord{}
+	}
 }
 
 // ownsUsers reports whether the store version this broker writes has users, and so a broker owner. A
@@ -704,6 +797,8 @@ func (s *Store) Persist(d *Data) error {
 
 		return fmt.Errorf("replacing the store: %w", err)
 	}
+
+	s.writes.Add(1)
 
 	return syncDir(filepath.Dir(s.path))
 }

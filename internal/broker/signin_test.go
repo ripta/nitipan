@@ -143,6 +143,11 @@ func TestAnUnadmittedSignInRecordsAPendingAdmission(t *testing.T) {
 	if !found {
 		t.Errorf("pending admissions = %+v, want one for %s", d.PendingAdmissions, pageSub)
 	}
+
+	got := [3]string{pageValue(t, body, "Issuer"), pageValue(t, body, "Sub"), pageValue(t, body, "Email")}
+	if want := [3]string{iss.URL, pageSub, pageEmail}; got != want {
+		t.Errorf("the page shows %q, want %q", got, want)
+	}
 }
 
 // TestAFormTokenIsSingleUse proves a form token binds once and is refused when submitted again, even for
@@ -496,6 +501,20 @@ func TestAGrantOnThePageMakesTheDelegation(t *testing.T) {
 
 	if _, ok := h.data().Delegations[user.ID][label]; !ok {
 		t.Errorf("delegations = %+v, want %s's to %s", h.data().Delegations, user.ID, label)
+	}
+}
+
+// TestAGrantToALabelTheBrokerDoesNotKnowSaysSo catches a refused grant answered as a broker fault.
+func TestAGrantToALabelTheBrokerDoesNotKnowSaysSo(t *testing.T) {
+	h, _, page, _ := newPageWorld(t, true)
+
+	status, body := page.Submit("grant", url.Values{"label": {"no-such-machine-label"}})
+	if status != http.StatusNotFound || !strings.Contains(body, "Run the node on that machine") {
+		t.Errorf("grant: %d %s", status, body)
+	}
+
+	if len(h.data().Delegations) != 0 {
+		t.Errorf("delegations = %+v", h.data().Delegations)
 	}
 }
 

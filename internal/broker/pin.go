@@ -23,8 +23,9 @@ import (
 	"github.com/space-armada/nitipan/internal/wire"
 )
 
-// maxPendingKeys bounds the keys waiting for approval under one label, so a host that keeps
-// registering cannot grow the store. The oldest goes first.
+// maxPendingKeys bounds the keys waiting for approval under one label, so one label's list stays short.
+// The one presented longest ago goes first. It bounds nothing else: the cap on unapproved labels bounds
+// how many labels there are, and every key keeps its scheme mark.
 const maxPendingKeys = 8
 
 // Errors the approval commands return.
@@ -38,18 +39,19 @@ func fingerprintMatches(hash, fingerprint string) bool {
 	return subtle.ConstantTimeCompare([]byte(wire.Fingerprint(hash)), []byte(fingerprint)) == 1
 }
 
-// notePending records a key a node presented, unless the label is pinned to it. It runs inside a
-// commit.
-func notePending(d *Data, label, hash string, now time.Time) {
+// notePending records a key a node presented, unless the label is pinned to it. It reports whether the
+// key is new to the list. A repeat only moves the key's time. It runs inside a commit.
+func notePending(d *Data, label, hash string, now time.Time) bool {
 	pin := d.Pins[label]
 	if pin.PinnedHash != "" {
-		return
+		return false
 	}
 
 	if pin.Pending == nil {
 		pin.Pending = map[string]time.Time{}
 	}
 
+	_, had := pin.Pending[hash]
 	pin.Pending[hash] = now
 
 	for len(pin.Pending) > maxPendingKeys {
@@ -65,6 +67,8 @@ func notePending(d *Data, label, hash string, now time.Time) {
 	}
 
 	d.Pins[label] = pin
+
+	return !had
 }
 
 // PendingKey is a key that waits for approval.
@@ -95,6 +99,10 @@ func (b *Broker) Pending() []PendingLabel {
 	var out []PendingLabel
 
 	for label, row := range b.store.Data().Labels {
+		if !knownLabel(b.store.Data(), label) {
+			continue
+		}
+
 		pin := b.store.Data().Pins[label]
 		if pin.PinnedHash != "" && len(pin.Pending) == 0 && pin.Awaiting == "" {
 			continue
@@ -103,7 +111,7 @@ func (b *Broker) Pending() []PendingLabel {
 		pl := PendingLabel{Label: label, Host: row.Host, User: row.User, Pinned: pin.PinnedHash != "", Forgotten: pin.Forgotten, Awaiting: pin.Awaiting}
 
 		for h, at := range pin.Pending {
-			pl.Keys = append(pl.Keys, PendingKey{Fingerprint: wire.Fingerprint(h), At: at})
+			pl.Keys = append(pl.Keys, PendingKey{Fingerprint: wire.Fingerprint(h), At: b.presentedLocked(label, h, at)})
 		}
 
 		sort.Slice(pl.Keys, func(i, j int) bool { return pl.Keys[i].Fingerprint < pl.Keys[j].Fingerprint })
@@ -153,12 +161,11 @@ func (b *Broker) Approve(label, fingerprint string) (AdminApproved, error) {
 		return AdminApproved{}, fmt.Errorf("%q: %w", fingerprint, ErrBadFingerprint)
 	}
 
-	row, ok := b.store.Data().Labels[label]
-	if !ok {
+	if !knownLabel(b.store.Data(), label) {
 		return AdminApproved{}, fmt.Errorf("label %q: %w", label, ErrUnknownLabel)
 	}
 
-	owner, hasOwner := b.ownerLocked()
+	owner, _ := b.ownerLocked()
 	pin := b.store.Data().Pins[label]
 
 	var hash string
@@ -187,6 +194,16 @@ func (b *Broker) Approve(label, fingerprint string) (AdminApproved, error) {
 
 		return AdminApproved{Owner: owner.UserLabel}, err
 	}
+
+	return b.approveHashLocked(label, hash)
+}
+
+// approveHashLocked pins the key with hash, which the label holds, and binds the label to the broker
+// owner.
+func (b *Broker) approveHashLocked(label, hash string) (AdminApproved, error) {
+	row := b.store.Data().Labels[label]
+	owner, hasOwner := b.ownerLocked()
+	pin := b.store.Data().Pins[label]
 
 	bound, isBound := b.labelBoundUserLocked(label)
 
@@ -223,6 +240,7 @@ func (b *Broker) pinLocked(label string, nk NodeKey, hash string) error {
 
 	err := b.commit(func(d *Data) error {
 		d.Pins[label] = PinRecord{PinnedHash: hash}
+		consumeAdvanceInto(d, hash)
 
 		if rec, ok := d.Nodes[nk.String()]; ok {
 			rec.KeyHash = hash
@@ -263,7 +281,7 @@ func (b *Broker) Forget(label string) error {
 
 // forgetLocked forgets one label in its own commit, as Forget describes.
 func (b *Broker) forgetLocked(label string) error {
-	if _, ok := b.store.Data().Labels[label]; !ok {
+	if !knownLabel(b.store.Data(), label) {
 		return fmt.Errorf("label %q: %w", label, ErrUnknownLabel)
 	}
 
@@ -299,6 +317,13 @@ func (b *Broker) forgetInto(d *Data, label string, now time.Time) {
 	}
 
 	delete(d.PairingCodes, label)
+
+	// A forgotten label takes a new key, so an entry that was refused for it may apply now.
+	for _, entries := range []map[string]AdvanceRecord{d.AdvanceApprovals, d.MachineAdmissions} {
+		for _, e := range entries {
+			delete(e.Refused, label)
+		}
+	}
 
 	for id, m := range d.Mail {
 		if m.ToLabel != label || m.Bounced {
@@ -395,6 +420,14 @@ type AdminApproved struct {
 // AdminPending answers the pending command.
 type AdminPending struct {
 	Labels []PendingLabel `json:"labels"`
+
+	// Waiting lists the approvals and admissions that name no label.
+	Waiting []AdminWaiting `json:"waiting,omitempty"`
+}
+
+// adminFingerprint is the body of a command that names a key and no label.
+type adminFingerprint struct {
+	Fingerprint string `json:"fingerprint"`
 }
 
 // Paths the admin socket serves. They exist only there. The network handler serves none of them.
@@ -410,6 +443,15 @@ const (
 	AdminPathRevokeUser     = "/revoke-user"
 	AdminPathCrossUser      = "/cross-user"
 	AdminPathBreak          = "/break"
+
+	// Each command that came with advance approval has a route of its own, so an older broker answers it
+	// with "not found" rather than reading it as another command.
+	AdminPathApproveFingerprint = "/approve-fingerprint"
+	AdminPathAdmitMachine       = "/admit-machine"
+	AdminPathWithdraw           = "/withdraw"
+
+	// Delete has a route of its own for the same reason.
+	AdminPathDelete = "/delete"
 )
 
 // AdminHandler serves the approval commands. It is mounted on the admin socket only.
@@ -417,8 +459,11 @@ func (b *Broker) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET "+AdminPathPending, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, AdminPending{Labels: b.Pending()})
+		writeJSON(w, http.StatusOK, AdminPending{Labels: b.Pending(), Waiting: b.Waiting()})
 	})
+	mux.HandleFunc("POST "+AdminPathApproveFingerprint, handleAdminFingerprint(b, b.ApproveFingerprint))
+	mux.HandleFunc("POST "+AdminPathAdmitMachine, handleAdminFingerprint(b, b.AdmitMachine))
+	mux.HandleFunc("POST "+AdminPathWithdraw, handleAdminFingerprint(b, b.Withdraw))
 	mux.HandleFunc("POST "+AdminPathApprove, b.handleAdminApprove)
 	mux.HandleFunc("POST "+AdminPathForget, b.handleAdminForget)
 	mux.HandleFunc("POST "+AdminPathConfirmUpgrade, b.handleAdminConfirmUpgrade)
@@ -429,6 +474,7 @@ func (b *Broker) AdminHandler() http.Handler {
 	mux.HandleFunc("POST "+AdminPathRevokeUser, b.handleAdminRevokeUser)
 	mux.HandleFunc("POST "+AdminPathCrossUser, b.handleAdminCrossUser)
 	mux.HandleFunc("POST "+AdminPathBreak, b.handleAdminBreak)
+	mux.HandleFunc("POST "+AdminPathDelete, b.handleAdminDelete)
 
 	return mux
 }
@@ -450,6 +496,28 @@ func (b *Broker) handleAdminApprove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, ans)
+}
+
+// handleAdminFingerprint serves a command that names a key and no label.
+func handleAdminFingerprint[T any](b *Broker, run func(string) (T, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req adminFingerprint
+
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, err.Error())
+
+			return
+		}
+
+		ans, err := run(req.Fingerprint)
+		if err != nil {
+			b.adminResult(w, err)
+
+			return
+		}
+
+		writeJSON(w, http.StatusOK, ans)
+	}
 }
 
 func (b *Broker) handleAdminForget(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +647,7 @@ func (b *Broker) handleAdminBindings(w http.ResponseWriter, _ *http.Request) {
 			Email:     user.Email,
 			Host:      row.Host,
 			User:      row.User,
-			LastSeen:  row.LastSeen,
+			LastSeen:  b.lastContactLocked(label),
 			BoundAt:   d.Bindings[label].BoundAt,
 		})
 	}
@@ -715,9 +783,10 @@ func (b *Broker) adminResult(w http.ResponseWriter, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, ErrUnknownLabel):
+	case errors.Is(err, ErrUnknownLabel), errors.Is(err, ErrNothingWaiting):
 		writeErr(w, http.StatusNotFound, wire.CodeBadRequest, err.Error())
-	case errors.Is(err, ErrBadFingerprint), errors.Is(err, ErrAlreadyPinned), errors.Is(err, ErrOwnerUser):
+	case errors.Is(err, ErrBadFingerprint), errors.Is(err, ErrAlreadyPinned), errors.Is(err, ErrOwnerUser),
+		errors.Is(err, ErrSeveralLabels), errors.Is(err, ErrNotForgotten):
 		writeErr(w, http.StatusBadRequest, wire.CodeBadRequest, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, wire.CodeUnavailable, err.Error())

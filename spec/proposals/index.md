@@ -12,5 +12,5 @@
 | [NIT-008](NIT-008-sub-lease-recall.md) | Recall a sub-lease with a deadline every reader enforces | implemented |
 | [NIT-009](NIT-009-fence-fallback-for-refusing-hosts.md) | Lease-check fallback for hosts that refuse fence refs, with a three-state fence mode per remote | implemented |
 | [NIT-010](NIT-010-cli-test-package-time-budget.md) | Bring the `internal/cli` test package back under go's test timeout with a safe margin | implemented |
-| [NIT-011](NIT-011-bound-unapproved-hosts.md) | Bound what an unapproved host can do to the broker: label cap and expiry, limits on registrations and claims, and label delete | accepted |
+| [NIT-011](NIT-011-bound-unapproved-hosts.md) | Bound what an unapproved host can do to the broker: label cap and expiry, limits on registrations and claims, and label delete | implemented |
 | [NIT-012](NIT-012-broker-on-kubernetes.md) | Container image and Kustomize base to run the broker on Kubernetes | accepted |

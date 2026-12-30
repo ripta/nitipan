@@ -185,7 +185,7 @@ func TestWhoHoldsAQualifiedNameAndRefusesAnUnseenLabel(t *testing.T) {
 
 	res := tm.m2.w.run(tm.c2, "who", "holds", "someone@never-seen-label", "--json")
 	wantStatus(t, res, exitcode.Error)
-	wantContains(t, "stderr", res.Stderr, "never seen")
+	wantContains(t, "stderr", res.Stderr, "does not know this machine label")
 }
 
 func TestWhoIsFindsTheNameOnEveryMachineAndFlagsADuplicate(t *testing.T) {

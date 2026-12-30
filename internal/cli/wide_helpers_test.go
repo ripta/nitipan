@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +51,28 @@ type wideFixture struct {
 	// missing, when set, answers 404 for the path, as a broker that predates the call would.
 	missing atomic.Pointer[string]
 
+	// notRenewed, when set, answers every renewal as one the broker did not renew.
+	notRenewed atomic.Bool
+
 	// caFile is the certificate nodes trust when the fixture serves TLS. Empty for plain HTTP.
 	caFile string
+}
+
+// answerNotRenewed answers a renewal as a broker whose limit refused it would.
+func answerNotRenewed(w http.ResponseWriter, r *http.Request) {
+	var req wire.Renew
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+
+		return
+	}
+
+	out := wire.Renewed{Version: wire.Current}
+	for _, it := range req.Items {
+		out.Results = append(out.Results, wire.RenewResult{ID: it.ID, Code: wire.CodeNotRenewed})
+	}
+
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 type gateRule struct {
@@ -108,6 +129,12 @@ func newWideFixtureConfig(t *testing.T, useTLS bool, prep func(*broker.Data), co
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p := f.missing.Load(); p != nil && *p == r.URL.Path {
 			http.NotFound(w, r)
+
+			return
+		}
+
+		if f.notRenewed.Load() && r.URL.Path == wire.PathRenew {
+			answerNotRenewed(w, r)
 
 			return
 		}

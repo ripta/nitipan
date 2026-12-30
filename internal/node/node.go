@@ -38,7 +38,7 @@ var (
 
 const (
 	defaultBackoff   = time.Second
-	maxBackoff       = 30 * time.Second
+	maxBackoff       = wire.MaxNodeBackoff
 	defaultExecEvery = 5 * time.Second
 	debounce         = 100 * time.Millisecond
 	dedupeWindow     = 1024
@@ -81,6 +81,10 @@ type Options struct {
 
 	// Heartbeat overrides the heartbeat interval. Default: a third of the broker's term.
 	Heartbeat time.Duration
+
+	// After starts the pause between connection attempts, and the channel fires when it ends. Tests
+	// step the reconnect loop with it. Default: time.After.
+	After func(time.Duration) <-chan time.Time
 
 	// Backoff is the first pause between connection attempts. It doubles up to 30 seconds. Default:
 	// one second.
@@ -154,6 +158,12 @@ type Node struct {
 	// broker that predates it would carry a reply as a first message.
 	mailReplies atomic.Bool
 
+	// waiting is true after the broker refused the label a scope, until it accepts a snapshot.
+	// pingFailure is the last failed ping the node reported while waiting. Only the reconnect loop's
+	// goroutine reads or writes them.
+	waiting     bool
+	pingFailure string
+
 	// reportDue is true from registration until the complete mail report reaches the broker. The broker
 	// holds mail from another user until then, so the node keeps trying.
 	reportDue atomic.Bool
@@ -198,6 +208,10 @@ func New(opts Options) (*Node, error) {
 
 	if opts.Backoff == 0 {
 		opts.Backoff = defaultBackoff
+	}
+
+	if opts.After == nil {
+		opts.After = time.After
 	}
 
 	if opts.ExecEvery == 0 {
@@ -326,35 +340,72 @@ func (n *Node) execFingerprint() (fingerprint, error) {
 	return statExec(n.opts.ExecPath)
 }
 
+// reconnectLoop runs one session after another. Once the broker refuses the label a scope, the node is
+// waiting until the broker accepts a snapshot, and runs a session only when shouldRegister says so.
 func (n *Node) reconnectLoop(ctx context.Context, exe fingerprint) error {
 	backoff := n.opts.Backoff
 
 	for {
-		started := time.Now()
+		if !n.waiting || n.shouldRegister(ctx) {
+			started := time.Now()
 
-		err := n.session(ctx, exe)
+			err := n.session(ctx, exe)
 
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case errors.Is(err, ErrExecutableChanged):
+			switch {
+			case ctx.Err() != nil:
+				return nil
+			case errors.Is(err, ErrExecutableChanged):
+				return err
+			}
+
+			n.warn(fmt.Sprintf("lost the broker: %v", err))
+
+			if refusedScope(err) && !n.waiting {
+				n.waiting = true
+				n.warn("waiting for the broker to accept this node. It pings the broker and does not register, except while " +
+					"a pairing code from 'nitipan node pair' is unexpired")
+			}
+
+			if time.Since(started) > 2*maxBackoff {
+				backoff = n.opts.Backoff
+			}
+		}
+
+		if err := n.pause(ctx, exe, backoff); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+
 			return err
-		}
-
-		n.warn(fmt.Sprintf("lost the broker: %v", err))
-
-		if time.Since(started) > 2*maxBackoff {
-			backoff = n.opts.Backoff
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(backoff):
 		}
 
 		backoff = min(backoff*2, maxBackoff)
 	}
+}
+
+// pause waits d before the next try. It watches the executable meanwhile, since a node with no session
+// has nothing else that would see an upgrade.
+func (n *Node) pause(ctx context.Context, exe fingerprint, d time.Duration) error {
+	after := n.opts.After(d)
+
+	execTick := time.NewTicker(n.opts.ExecEvery)
+	defer execTick.Stop()
+
+	for done := false; !done; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-after:
+			done = true
+		case <-execTick.C:
+		}
+
+		if n.executableChanged(exe) {
+			return ErrExecutableChanged
+		}
+	}
+
+	return nil
 }
 
 // session registers, opens the stream, and then sends snapshots until the stream or the executable
@@ -375,6 +426,9 @@ func (n *Node) session(ctx context.Context, exe fingerprint) error {
 	if err := n.sendSnapshot(sctx); err != nil {
 		return err
 	}
+
+	n.waiting = false
+	n.pingFailure = ""
 
 	n.maintain(sctx)
 

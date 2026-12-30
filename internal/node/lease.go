@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"sort"
 	"sync"
@@ -256,6 +257,13 @@ func (n *Node) onLease(l wire.Lease, fromReply bool) {
 
 	sc, err := handoff.ReadSidecar(n.opts.StateDir, l.ID)
 	if err != nil {
+		// An end fact with no sidecar has no holder to tell. Acking it lets the broker forget it, so it does
+		// not count against this machine's leases for ever. A sidecar that exists and cannot be read is
+		// left unacked.
+		if errors.Is(err, fs.ErrNotExist) && (l.State == wire.StateTaken || l.State == wire.StateEnded) {
+			n.book.ack(l.ID)
+		}
+
 		return
 	}
 
@@ -578,7 +586,24 @@ func (n *Node) applyRenewed(out wire.Renewed, sent time.Duration, live map[strin
 			n.onLease(wire.Lease{ID: r.ID, State: wire.StateEnded, Revision: n.nextRev(r.ID), EndedBy: r.EndedBy, Anchor: sc.Anchor.ID}, true)
 		case wire.CodeNotFound:
 			n.notFound(sc, r.ID)
+		case wire.CodeNotRenewed:
+			n.notRenewed(sc, r.ID)
 		}
+	}
+}
+
+// notRenewed handles a renewal the broker refused for now. It still holds the lease, so the sidecar
+// stays and the next pass asks again. The holder is told once for each revision of the lease.
+func (n *Node) notRenewed(sc handoff.Sidecar, id string) {
+	if sc.ID == "" {
+		return
+	}
+
+	rev := n.nextRev(id)
+
+	if n.book.once(fmt.Sprintf("%s/not-renewed/%d", id, rev)) {
+		n.notice(sc.Holder, id, "broker-not-renewed", rev, fmt.Sprintf("your broker lease %s was not renewed: the broker refused "+
+			"to renew it for now. It is not lost, but it may be unprotected. nitipan keeps trying", id))
 	}
 }
 

@@ -54,6 +54,10 @@ granted, acquire on the same keys reports the sub-lease as already held.`,
 }
 
 func (a *app) runRequest(cmd *cobra.Command, parentID string) error {
+	if err := checkName(cmd); err != nil {
+		return err
+	}
+
 	h, err := a.holder()
 	if err != nil {
 		return err

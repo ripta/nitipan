@@ -1,9 +1,10 @@
 package broker
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,11 +17,25 @@ import (
 )
 
 // SignInManager handles OIDC sign-in flows with state management.
+//
+// A sign-in needs no login to start, so the ones it holds are capped. At the cap the oldest unfinished one
+// goes. A finished one has shown its form to an admitted person, so it goes only when none is unfinished,
+// and a flood of starts cannot take the form away.
 type SignInManager struct {
-	mu         sync.Mutex
 	oidcClient *oidc.Client
-	pending    map[string]*pendingAction
 	broker     *Broker
+
+	// mu guards the four below. The broker's lock is never held or taken under it.
+	//
+	// order holds every sign-in and unfinished those with no form yet, both oldest start first. states
+	// finds one by the state its callback sends back, and tokens one by the hash of its form token.
+	//
+	// Only removeLocked drops a sign-in, so the four never disagree.
+	mu         sync.Mutex
+	order      *list.List
+	unfinished *list.List
+	states     map[string]*pendingAction
+	tokens     map[[sha256.Size]byte]*pendingAction
 }
 
 // pendingAction tracks one OIDC round trip.
@@ -29,42 +44,94 @@ type pendingAction struct {
 	state     string
 	nonce     string
 	verifier  string
-	token     string
 	claims    *oidc.Claims
+	tokenHash [sha256.Size]byte
 	createdAt time.Time
-	used      bool
+
+	// inOrder is the sign-in's place in order. inUnfinished is its place in unfinished, and nil once a
+	// callback has given it a token.
+	inOrder      *list.Element
+	inUnfinished *list.Element
+
+	// exchanging is set while a callback trades its code.
+	exchanging bool
 }
 
 const actionExpiry = 15 * time.Minute
 
-// NewSignInManager creates a sign-in manager.
-func NewSignInManager(broker *Broker, oidcClient *oidc.Client) *SignInManager {
-	sm := &SignInManager{
-		oidcClient: oidcClient,
-		pending:    make(map[string]*pendingAction),
-		broker:     broker,
-	}
+var errUnknownState = errors.New("invalid or expired state")
 
-	go sm.cleanupExpired()
+// pendingAt returns the sign-in at el. Neither list holds anything else.
+func pendingAt(el *list.Element) *pendingAction {
+	pa, _ := el.Value.(*pendingAction)
 
-	return sm
+	return pa
 }
 
-func (sm *SignInManager) cleanupExpired() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
+// NewSignInManager creates a sign-in manager.
+func NewSignInManager(broker *Broker, oidcClient *oidc.Client) *SignInManager {
+	return &SignInManager{
+		oidcClient: oidcClient,
+		broker:     broker,
+		order:      list.New(),
+		unfinished: list.New(),
+		states:     map[string]*pendingAction{},
+		tokens:     map[[sha256.Size]byte]*pendingAction{},
+	}
+}
 
-	for range ticker.C {
-		sm.mu.Lock()
-		now := sm.broker.cfg.Now()
+func (sm *SignInManager) expired(pa *pendingAction) bool {
+	return sm.broker.cfg.Now().Sub(pa.createdAt) > actionExpiry
+}
 
-		for id, pa := range sm.pending {
-			if now.Sub(pa.createdAt) > actionExpiry {
-				delete(sm.pending, id)
-			}
-		}
+func (sm *SignInManager) removeLocked(pa *pendingAction) {
+	sm.order.Remove(pa.inOrder)
+	delete(sm.states, pa.state)
+	delete(sm.tokens, pa.tokenHash)
 
-		sm.mu.Unlock()
+	if pa.inUnfinished != nil {
+		sm.unfinished.Remove(pa.inUnfinished)
+	}
+}
+
+// pruneLocked drops the expired sign-ins at the old end.
+//
+// A backward step of the clock can leave an expired one behind a newer one. It stays until it reaches that
+// end, and is refused if it is used.
+func (sm *SignInManager) pruneLocked() {
+	// The next entry is read before the removal, so a failed removal cannot repeat the loop.
+	for el := sm.order.Front(); el != nil && sm.expired(pendingAt(el)); {
+		next := el.Next()
+		sm.removeLocked(pendingAt(el))
+		el = next
+	}
+}
+
+// evictLocked drops one sign-in to make room. The oldest unfinished one goes, and the oldest of all when
+// every one has finished.
+func (sm *SignInManager) evictLocked() {
+	el := sm.unfinished.Front()
+	if el == nil {
+		el = sm.order.Front()
+	}
+
+	sm.removeLocked(pendingAt(el))
+}
+
+func (sm *SignInManager) prune() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	sm.pruneLocked()
+}
+
+// drop forgets the sign-in of a callback that leads to no form.
+func (sm *SignInManager) drop(state string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	if pa, ok := sm.states[state]; ok {
+		sm.removeLocked(pa)
 	}
 }
 
@@ -74,92 +141,118 @@ func (sm *SignInManager) StartAction(action string) (authURL string, err error) 
 	nonce := oidc.GenerateNonce()
 	verifier := oidc.GeneratePKCEVerifier()
 
+	// Building the URL may wait on the provider, so it comes before the sign-in takes a place.
+	authURL, err = sm.oidcClient.AuthorizationURL(state, nonce, verifier)
+	if err != nil {
+		return "", err
+	}
+
 	sm.mu.Lock()
-	sm.pending[state] = &pendingAction{
+	defer sm.mu.Unlock()
+
+	sm.pruneLocked()
+
+	// Every sign-in is added here, under this lock, so one eviction is enough to stay at the cap.
+	if sm.order.Len() >= sm.broker.cfg.Limits.UnfinishedSignIns {
+		sm.evictLocked()
+	}
+
+	pa := &pendingAction{
 		action:    action,
 		state:     state,
 		nonce:     nonce,
 		verifier:  verifier,
 		createdAt: sm.broker.cfg.Now(),
 	}
-	sm.mu.Unlock()
-
-	authURL, err = sm.oidcClient.AuthorizationURL(state, nonce, verifier)
-	if err != nil {
-		sm.mu.Lock()
-		delete(sm.pending, state)
-		sm.mu.Unlock()
-
-		return "", err
-	}
+	pa.inOrder = sm.order.PushBack(pa)
+	pa.inUnfinished = sm.unfinished.PushBack(pa)
+	sm.states[state] = pa
 
 	return authURL, nil
 }
 
 // HandleCallback processes the OIDC callback and returns a single-use token.
 func (sm *SignInManager) HandleCallback(ctx context.Context, state, code string) (token string, action string, claims *oidc.Claims, err error) {
-	sm.mu.Lock()
-	pa, ok := sm.pending[state]
-	if !ok {
-		sm.mu.Unlock()
-
-		return "", "", nil, errors.New("invalid or expired state")
-	}
-
-	if pa.used {
-		sm.mu.Unlock()
-
-		return "", "", nil, errors.New("state already used")
-	}
-
-	verifier := pa.verifier
-	nonce := pa.nonce
-	action = pa.action
-	sm.mu.Unlock()
-
-	claims, err = sm.oidcClient.Exchange(ctx, code, verifier, nonce)
+	pa, err := sm.claimState(state)
 	if err != nil {
 		return "", "", nil, err
 	}
 
-	token = generateToken()
+	claims, err = sm.oidcClient.Exchange(ctx, code, pa.verifier, pa.nonce)
 
-	sm.mu.Lock()
-	pa.token = token
-	pa.claims = claims
-	pa.used = true
-	sm.mu.Unlock()
-
-	return token, action, claims, nil
-}
-
-// ConsumeToken validates and consumes a single-use token, returning the claims and action.
-func (sm *SignInManager) ConsumeToken(token string) (action string, claims *oidc.Claims, err error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	for state, pa := range sm.pending {
-		if pa.token != "" && subtle.ConstantTimeCompare([]byte(pa.token), []byte(token)) == 1 {
-			if sm.broker.cfg.Now().Sub(pa.createdAt) > actionExpiry {
-				delete(sm.pending, state)
+	pa.exchanging = false
 
-				return "", nil, errors.New("token expired")
-			}
-
-			if pa.claims == nil {
-				return "", nil, errors.New("token not yet completed")
-			}
-
-			action = pa.action
-			claims = pa.claims
-
-			delete(sm.pending, state)
-
-			return action, claims, nil
-		}
+	if err != nil {
+		return "", "", nil, err
 	}
 
-	return "", nil, errors.New("invalid token")
+	// The cap or the expiry may have taken the sign-in while the provider answered.
+	if sm.states[state] != pa {
+		return "", "", nil, errUnknownState
+	}
+
+	token = generateToken()
+
+	pa.claims = claims
+	pa.tokenHash = sha256.Sum256([]byte(token))
+	sm.tokens[pa.tokenHash] = pa
+	sm.unfinished.Remove(pa.inUnfinished)
+	pa.inUnfinished = nil
+
+	return token, pa.action, claims, nil
+}
+
+// claimState takes the sign-in under state for one code exchange, so a second callback with the same state
+// is refused while the first one waits on the provider.
+func (sm *SignInManager) claimState(state string) (*pendingAction, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	pa, ok := sm.states[state]
+	if !ok {
+		return nil, errUnknownState
+	}
+
+	if sm.expired(pa) {
+		sm.removeLocked(pa)
+
+		return nil, errUnknownState
+	}
+
+	if pa.inUnfinished == nil || pa.exchanging {
+		return nil, errors.New("state already used")
+	}
+
+	pa.exchanging = true
+
+	return pa, nil
+}
+
+// ConsumeToken validates and consumes a single-use token, returning the claims and action.
+//
+// A submit needs no login, so the token is looked up by its hash and never compared against every sign-in
+// held.
+func (sm *SignInManager) ConsumeToken(token string) (action string, claims *oidc.Claims, err error) {
+	hash := sha256.Sum256([]byte(token))
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	pa, ok := sm.tokens[hash]
+	if !ok {
+		return "", nil, errors.New("invalid token")
+	}
+
+	sm.removeLocked(pa)
+
+	if sm.expired(pa) {
+		return "", nil, errors.New("token expired")
+	}
+
+	return pa.action, pa.claims, nil
 }
 
 func generateToken() string {
@@ -240,7 +333,11 @@ func (b *Broker) handleCallback(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 
 	if !admitted {
-		if err := b.RecordPendingAdmission(claims.Issuer, claims.Subject, claims.Email, b.cfg.Now()); err != nil {
+		// They get no form, so their sign-in gives up its place.
+		b.signInMgr.drop(state)
+
+		err := b.RecordPendingAdmission(claims.Issuer, claims.Subject, claims.Email, b.cfg.Now())
+		if err != nil && !errors.Is(err, ErrAdmissionTooLong) {
 			http.Error(w, "Failed to record pending admission", http.StatusInternalServerError)
 
 			return
@@ -250,7 +347,9 @@ func (b *Broker) handleCallback(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
 		tmpl := template.Must(template.New("pending").Parse(pendingAdmissionHTML))
-		if err := tmpl.Execute(w, nil); err != nil {
+		data := pendingAdmissionData{Issuer: claims.Issuer, Sub: claims.Subject, Email: claims.Email, Recorded: err == nil}
+
+		if err := tmpl.Execute(w, data); err != nil {
 			http.Error(w, "Internal error", http.StatusInternalServerError)
 		}
 
@@ -276,6 +375,17 @@ func (b *Broker) handleCallback(w http.ResponseWriter, r *http.Request) {
 	if err := tmpl.Execute(w, data); err != nil {
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
+}
+
+// pendingAdmissionData is what the page shows a person nobody admitted. The identity provider chose the
+// text, so the page renders it as element text only, and builds no command from it.
+type pendingAdmissionData struct {
+	Issuer string
+	Sub    string
+	Email  string
+
+	// Recorded is false when the broker did not list the sign-in for the owner.
+	Recorded bool
 }
 
 // handleBindSubmit processes the bind form submission.
@@ -427,13 +537,17 @@ func (b *Broker) handleGrantSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := b.GrantDelegation(claims.Issuer, claims.Subject, label, b.cfg.Now())
-	if errors.Is(err, ErrNotAdmitted) {
+
+	switch {
+	case errors.Is(err, ErrNotAdmitted):
 		http.Error(w, "User not admitted", http.StatusForbidden)
 
 		return
-	}
+	case errors.Is(err, ErrUnknownLabel):
+		http.Error(w, err.Error(), http.StatusNotFound)
 
-	if err != nil {
+		return
+	case err != nil:
 		http.Error(w, fmt.Sprintf("Failed to grant delegation: %v", err), http.StatusInternalServerError)
 
 		return
@@ -765,11 +879,27 @@ const pendingAdmissionHTML = `<!DOCTYPE html>
     <title>Pending Admission</title>
     <style>
         body { font-family: sans-serif; max-width: 600px; margin: 50px auto; padding: 20px; }
+        dt { font-weight: bold; }
+        dd { margin: 0 0 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
     </style>
 </head>
 <body>
     <h1>Pending Admission</h1>
+    {{if .Recorded}}
     <p>Your sign-in was recorded. Ask the broker owner to admit you.</p>
+    <p>The owner may need these values:</p>
+    {{else}}
+    <p>This sign-in was not listed for the broker owner, because a value below is too long.</p>
+    <p>Give the owner these values, and ask them to admit you:</p>
+    {{end}}
+    <dl>
+        <dt>Issuer</dt>
+        <dd>{{.Issuer}}</dd>
+        <dt>Sub</dt>
+        <dd>{{.Sub}}</dd>
+        <dt>Email</dt>
+        <dd>{{.Email}}</dd>
+    </dl>
 </body>
 </html>`
 

@@ -2,7 +2,7 @@
 
 **Status:** implemented
 **Created:** 2026-10-18
-**Updated:** 2026-11-10
+**Updated:** 2026-12-23
 
 ## Dependencies
 
@@ -131,6 +131,7 @@ exists.
   then acts for nobody once cross-user features are on, and in the owner's one scope while they are off. Delegations
   to a forgotten label stay and act on nothing until it is bound again. A binding to the same user keeps them, as for
   a reinstalled machine. Amended 2026-11-10; see Decision Log
+  Superseded in part by NIT-011; see Decision Log.
 - The store change is a new major version of NIT-004's broker store. NIT-004 keeps the previous file beside it, so a
   rollback starts an older broker from the pre-upgrade state. A rollback loses every binding, admission, delegation,
   and grant made since, and turns cross-user features off with them. An older broker can never read a coworker's
@@ -308,6 +309,7 @@ to grant or revoke a delegation, since no session signs in.
   admitted is recorded as a pending admission with its email, which the owner lists and admits. Signing in alone
   binds nothing. With corporate SSO, any employee can sign in, and admission keeps them out. "Revoke user" also
   removes the admission, so signing in again restores nothing
+  Superseded in part by NIT-011; see Decision Log.
 - The owner can link an issuer plus `sub` to an existing user ID on the broker host. Linking the owner's own OIDC
   identity lets a label the owner binds through the page, such as from a work laptop, join the owner's scope rather
   than splitting the owner into two users. Linking a coworker's new issuer plus `sub` carries them across a change of
@@ -1176,6 +1178,15 @@ message the node stored. Both were proved with the node's first stream still ope
   11. "Version skew" called `whoami` a new request version. It is a new request kind at version 4. The bullet now
       says so. The "A session reads the node key" mitigation named "list bindings", which had no command. It now
       names the broker-host commands that exist.
+- 2026-12-23: "Node credential" is superseded in part by NIT-011. It said a forgotten label keeps its last bound
+  user, so the next binding has something to compare against, and "Delegations to a forgotten label stay and act on
+  nothing until it is bound again". NIT-011 lets the broker owner delete a forgotten label. The delete drops its last
+  bound user and every delegation to it. It also bounces the label's mail, so no later user receives it. A delegation
+  is now granted only to a label the broker knows, so none can wait for a deleted label.
+- 2026-12-23: "Identity mechanism" is superseded in part by NIT-011. It said a sign-in by a user who is not admitted "is
+  recorded as a pending admission with its email, which the owner lists and admits". NIT-011 caps those records, and
+  each expires 30 days after the first sign-in. A sign-in whose issuer, sub, or email is over 256 bytes is not
+  recorded. The page shows all three, so the owner can still admit the person.
 
 ## References
 

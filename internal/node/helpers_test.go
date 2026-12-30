@@ -198,11 +198,11 @@ func (run *running) stop(t *testing.T) error {
 
 	run.cancel()
 
-	return run.wait(t, 5*time.Second)
+	return run.wait(t)
 }
 
 // wait returns the error Run ended with. It can be called again, since it puts the result back.
-func (run *running) wait(t *testing.T, limit time.Duration) error {
+func (run *running) wait(t *testing.T) error {
 	t.Helper()
 
 	select {
@@ -210,8 +210,8 @@ func (run *running) wait(t *testing.T, limit time.Duration) error {
 		run.done <- err
 
 		return err
-	case <-time.After(limit):
-		t.Fatalf("the node did not stop within %v", limit)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the node did not stop within 5s")
 	}
 
 	return nil

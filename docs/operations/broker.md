@@ -63,6 +63,18 @@ acts that hand out authority. They count as proof of the person's choice only be
 An agent session running as the broker's OS user on the broker host could approve its own machine.
 [ADR-08](../../spec/adrs/ADR-08-broker-authority-needs-a-proof-no-session-can-make.md) records this decision.
 
+## Unapproved, for a label and for a node
+
+The limits below use "unapproved" for two things:
+
+- An unapproved label is one with no pinned key, no awaited fingerprint, and no forgotten mark. The label cap and the
+  label expiry count these.
+- An unapproved node is a node whose label is not pinned to its key. An unapproved machine means the same. The limits on
+  what a node may keep and how often it may write apply to these.
+
+A forgotten or awaited label is not an unapproved label. A node that registers under one is still unapproved until the
+label is pinned to its key.
+
 ## The config file
 
 The broker reads `~/.config/nitipan/broker.json`. The home directory comes from the user database, not from `HOME`,
@@ -92,6 +104,7 @@ When the file does not exist, the error names the path and says to run `nitipan 
 | `key_file`  | no       | The PEM private key for TLS.                                                                  |
 | `store`     | no       | The absolute path of the store file. The default is described under "The store" below.        |
 | `oidc`      | no       | The identity provider for coworkers' sign-ins. Without it, only the broker owner can use it.  |
+| `trusted_proxies` | no | The addresses and CIDR ranges of the proxies in front of the broker. See "Proxies in front of the broker". |
 
 Fields the broker does not know are ignored.
 
@@ -116,6 +129,47 @@ With `cert_file` and `key_file` set, any listen address is allowed.
 TLS may end at an ingress in front of the broker. The broker then listens on plain HTTP on a loopback or private
 address. Each node verifies the ingress's certificate. Cross-user features have a stricter rule. They need the broker's
 own listener on loopback, or serving TLS itself. See [Users and access](users-and-access.md).
+
+### Proxies in front of the broker
+
+Behind an ingress or a load balancer, every connection reaches the broker from the proxy's address. The broker then
+counts all machines as one source for its [registration limits](#registration-limits). One noisy host delays every
+unapproved machine. Name the proxies in `trusted_proxies`, so the broker reads each machine's address from the
+`X-Forwarded-For` header:
+
+```json
+{"version": "1.0", "listen": "10.0.0.5:8443", "trusted_proxies": ["10.4.0.0/14", "192.0.2.10"]}
+```
+
+Each entry is a CIDR range or one address. The broker refuses to start on an entry that is neither, and names every
+such entry.
+
+When a connection comes from a listed address, the broker reads every `X-Forwarded-For` line in order. It takes the
+rightmost address that is not listed. An entry may carry a port. An entry that is not an address ends the search, and
+the broker counts the connection's own address. It does the same when the header is missing or every address in it is
+listed. A connection from any other address counts as itself, and its header is ignored.
+
+The list must hold every hop between the machine and the broker, or the broker counts the first hop it does not know.
+The proxy must append the address of its own client to the header. A proxy that passes the client's header through
+unchanged lets a client name any source it likes. The address feeds the limits only. It never decides what a machine
+may do, since anything inside a listed range can set the header.
+
+For an ingress controller that terminates TLS, list the addresses its pods connect from. List every proxy in front of
+the controller too. Check that the controller appends to the header, or replaces it with its client's address.
+
+GKE's HTTP(S) load balancer has two hops, and both go in the list. Google documents that it appends
+`<client address>,<load balancer address>` to the header. It does not verify what comes before them. See
+[Google's page on the load balancer](https://docs.cloud.google.com/load-balancing/docs/https).
+
+- The front end, which makes the connection to the broker. For the global and classic external load balancers with
+  container-native or instance group backends, Google lists `130.211.0.0/22` and `35.191.0.0/16`. A regional load
+  balancer connects from its proxy-only subnet. Check the ranges on Google's page for your load balancer type.
+- The load balancer's own address, which is the last entry in the header. It is the address of the forwarding rule.
+  Without it the broker counts every machine as that one address.
+
+A wrong list shows up in the log. The `registrations refused by the rate limit` line names the source of the latest
+refusal. A proxy's address there means the list misses a hop. A broker older than this field ignores it, so a rollback
+counts every machine behind the proxy as one source.
 
 ### The oidc block
 
@@ -258,6 +312,192 @@ An older broker refuses to start on a store with a higher major version. It name
 store with the same major and a higher minor, since it cannot rewrite one. Its error says to run the newer broker, or to
 restore the store file from before the upgrade.
 
+### Fields that do not raise the version
+
+The store stays at 2.0 while the broker adds optional fields. An older 2.0 broker starts on such a store. It ignores the
+fields it does not know, and drops them on its next write. A rollback therefore changes this:
+
+| Field                | What it holds                                      | What a rollback does                                     |
+| -------------------- | -------------------------------------------------- | -------------------------------------------------------- |
+| `advance_approvals`  | Approvals made by fingerprint that still wait.     | They are lost. The machine is unapproved. Approve again. |
+| `machine_admissions` | Machines admitted past the cap and not yet paired. | They are lost. Admit the machine again.                  |
+| `contact_stamped`    | When the broker first recorded last contact.       | The next newer broker gives every label a full period.   |
+| `tombstones`         | Machines whose deleted labels stay theirs.         | They are lost. Some labels stay held for a while.         |
+
+A deleted label is then held only by what its row still says:
+
+- The machine has not registered again. A small row holds the label until that machine registers on the older broker.
+  The label is then an ordinary unapproved one.
+- The machine registered again before the rollback. The label is already an ordinary unapproved one. It needs no
+  registration on the older broker.
+- The machine registered again, and the label then expired or was evicted. Nothing is left, and any machine can take
+  the label at once.
+
+Back on the newer broker, an ordinary unapproved label can expire or be evicted, and another machine can then take it.
+
+An older broker also neither caps nor expires unapproved labels.
+
+## Unapproved labels
+
+Any host that reaches the broker can make an [unapproved label](#unapproved-for-a-label-and-for-a-node), so the broker
+bounds them:
+
+- It holds at most 500 unapproved labels. A new label past that evicts the one that was out of contact the longest. A
+  store that already holds more than 500 at the upgrade loses every excess label that nothing protects, all at once, on
+  the first new label.
+- It removes an unapproved label after 90 days with no contact.
+- It never evicts or expires a label with a live lease, an open event stream, or a delegation. A lapsed lease does not
+  protect one. A delegation is authority a user granted by signing in, so only that user or a broker-host command
+  removes it.
+- It evicts and expires nothing for one lease term after it starts or the host wakes, so that connected nodes can come
+  back first.
+
+When nothing can be evicted, a registration that needs a new label is refused. The node's log shows the refusal, which
+names `nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. See
+[Users and access](users-and-access.md). Labels the store already holds are never refused for the cap.
+
+Removing a label removes its node, its pending keys, its pairing code, its lapsed leases, and the stored results of
+its requests. The same node makes the label again when it next registers. A request it retries then runs again.
+
+`nitipan broker delete <label>` removes a forgotten label. The broker then keeps a small row and a tombstone with its
+machine ID and uid, so only that machine can make the label again. Neither counts against the limit, and neither
+expires. See [Users and access](users-and-access.md).
+
+A registration's machine ID, host name, user name, and node version are each at most 256 bytes. A pairing hash is at
+most 128 bytes. A longer value is refused and nothing is stored.
+
+The broker saves each node's last contact at most once an hour, or sooner when it writes the store for another reason.
+It saves when a waiting key was last presented the same way. A registration that changes nothing else writes nothing.
+
+## Registration limits
+
+Every registration from a key nobody approved counts against two limits. It does not matter whether the broker has seen
+the key before.
+
+| Limit                              | Value                              |
+| ---------------------------------- | ---------------------------------- |
+| Registrations from one source      | 50 at once, then 1 every 3 seconds |
+| Registrations from all sources     | 240 a minute, up to 240 at once    |
+
+A source is an IPv4 address or an IPv6 `/64`. The broker remembers up to 4096 sources. Past that, further sources share
+one allowance until others refill. The limits live in memory, so a restart resets them.
+
+These machines are held to neither limit:
+
+- A machine whose key is approved
+- A machine whose fingerprint you approved in advance
+- A machine you admitted with `nitipan broker admit-machine`
+
+Each exemption covers one machine ID and uid. That is the machine you named, or the first one that presents the key.
+The same key under another machine ID is limited like any other.
+
+A registration over a limit is refused with status 429, a `Retry-After` header, and a message that names
+`nitipan broker approve <fingerprint>` and `nitipan broker admit-machine <fingerprint>`. It stores nothing. The node
+retries with its usual backoff. The broker logs the number of refusals about twice a minute, not one line for each.
+
+## Storage and write limits
+
+The broker stores text that nodes send, and it rewrites its whole store file on each change. So it bounds the size of
+that text for every node. It also bounds what a node nobody approved may keep, and how often it may write.
+
+### Field sizes
+
+These apply to every node, approved ones included. A call over one is refused with status 413 and code `too_large`, and
+nothing is stored. A release and a break are the exception for holder fields, as below.
+
+| Field                                                              | Limit    |
+| ------------------------------------------------------------------ | -------- |
+| A claim's description                                              | 4 KiB    |
+| A path or name in a claim                                          | 4 KiB    |
+| Repo entries in one claim. The whole-claim limit is reached first  | 1,024    |
+| Root commits in one repo entry, and the length of each             | 256, 64  |
+| The whole claim, as JSON                                           | 32 KiB   |
+| Each holder field, the user a claim acts for, and a sending agent  | 256 bytes |
+| A claim's anchor ID                                                | 64 bytes |
+| The body of an expired message in a node's mail report             | 64 KiB   |
+
+A claim of a whole checkout is usually under 1 KiB, and one naming every top-level entry of a checkout with 40 of them
+is about 6 KiB. A repo with hundreds of submodules, or a claim of a few hundred paths at once, can pass 32 KiB. Claim
+fewer paths at once, or a path inside one submodule.
+
+The CLI refuses a `--name` over 256 bytes before it takes anything. A lease held from before this limit can still carry
+a longer name. Its wider-reach claim is refused until you set a shorter one with `nitipan advertise --name`.
+
+Four values are cut and never refused:
+
+- The holder fields of a release or a break are cut to 256 bytes. A refused one would leave a lease held for ever.
+- The reason a node gives when it refuses a message is cut to 256 bytes.
+- A mirrored machine lease with a field over 4 KiB is kept as a lease the broker cannot read, under its ID. It takes
+  part in no overlap, and `whoholds` says why. One whose ID is over 64 bytes is dropped. The snapshot that carries it
+  is accepted.
+- The result the broker keeps for a retry is at most 64 KiB. The first answer is always whole. A retry of a longer one
+  gets fewer overlaps, then other leases reduced to their IDs, then a shorter message, then the lease's own text cut,
+  and last fewer other leases.
+
+### What an unapproved node may keep
+
+These limits apply to every [unapproved node](#unapproved-for-a-label-and-for-a-node). That includes each such machine
+the broker already knew before the upgrade to these limits. `nitipan broker approve` lifts them. Admitting a machine
+past the label cap does not.
+
+| Limit per label                          | Value   |
+| ---------------------------------------- | ------- |
+| Leases                                   | 64      |
+| Stored request results                   | 1,024   |
+| Bytes of leases and results together     | 256 KiB |
+
+A lease that was taken or ended counts until its node acks it. A result counts for the 7 days the broker keeps it. A
+call past a limit is refused with status 429 and code `unavailable`. The message names the limit and
+`nitipan broker approve`. It stores nothing.
+
+A release of a lease the node holds is never refused, so it can take a node past the count of results or the byte budget.
+A release that finds nothing is answered at either limit, and its result is not stored.
+
+Claims and releases add up, and the byte budget binds first. A claim and release pair of one path from an agent session
+stores about 1,400 bytes, so a node can make about 180 such pairs in 7 days. The smallest pair stores about 940 bytes,
+which allows about 280. The count of results would allow 512. Larger claims allow fewer pairs.
+
+### How often an unapproved node may write
+
+| Limit on calls that change the store | Value                        |
+| ------------------------------------ | ---------------------------- |
+| From one source                      | 100 at once, then 10 a second |
+| From all sources                     | 3,000 a minute               |
+
+A source is the same as for [registration limits](#registration-limits). A claim, a break, a release of another node's
+lease or of nothing, a revival of a lapsed lease, a fence report that raises the counter, a pairing code, and a mail
+ack or report about mail the broker holds each count. A call over a limit is refused with status 429, code `unavailable`, and a
+`Retry-After` header.
+
+These are never refused for the rate: a release of a lease the node holds, a snapshot, a heartbeat, and a renewal of a
+lease within its term. Such a release still draws on the limit, and so does a snapshot that drops a lease. A revival the rate refuses answers
+`not_renewed` for that lease, and the other leases in the same call are renewed. So does an item whose liveness the
+broker does not know. An approved node is held to no rate. The broker logs the number of refusals about twice a minute.
+
+## Sign-in limits
+
+Anyone who reaches the broker can start a sign-in, and anyone with an account at the identity provider can finish one.
+These limits bound what either can make the broker keep. They are built in.
+
+| Limit                                                     | Value                                |
+| --------------------------------------------------------- | ------------------------------------ |
+| People waiting for admission                              | 1,000, each for 30 days              |
+| Issuer, `sub`, and email of a person waiting, each        | 256 bytes                            |
+| Unfinished sign-ins                                       | 10,000, each for 15 minutes          |
+
+The people waiting are in the store. See [admissions](users-and-access.md#admissions) for which one goes at the cap.
+
+The sign-ins are held in memory, so a restart drops them. A sign-in is unfinished from its start until the identity
+provider's answer reaches the broker. A finished one stays until its form is submitted. The cap counts both.
+
+At the cap, a new sign-in pushes out the oldest unfinished one, whose callback is then refused. A finished one goes only
+when no unfinished one is left. So a flood of starts from outside cannot take away a form already shown. Only an admitted
+person gets a form.
+
+A flood can still lock out people who are between their start and the provider's answer. With few forms open, 10,000
+starts have to arrive in that time. At about 200 starts a second, anyone who takes more than 50 seconds at the provider
+is locked out, for as long as the flood goes on.
+
 ## Backup and restore
 
 ### What to back up
@@ -277,8 +517,9 @@ Stop the broker with `launchctl bootout`, put the store file back at its path, a
 `launchctl bootstrap`. Restoring a 1.x file onto a 2.0 broker runs the upgrade again.
 
 Everything written after the backup is gone. That covers leases, request outcomes, bindings, admissions, delegations,
-grants, and queued mail. A `forget` or a `revoke-user` run after the backup is undone too. Run each one again after the
-restore. The restored file can also turn cross-user features back on or off, as they were at the backup.
+grants, and queued mail. A `forget`, a `delete`, or a `revoke-user` run after the backup is undone too. Run each one
+again after the restore, and run `forget` before `delete`. The restored file can also turn cross-user features back on or
+off, as they were at the backup.
 
 ### What a restore does to fencing tokens
 

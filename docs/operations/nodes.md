@@ -166,6 +166,7 @@ The node keeps these files in `~/.local/state/nitipan`. Older binaries never rea
 | `node.lock`           | The flock that keeps a second node off this machine and user.                            |
 | `node-key`            | The node's instance key. The node creates a random one on its first run.                 |
 | `cross-user-enabled`  | Present once the broker reported cross-user features on. It is never removed.            |
+| `pairing-window`      | When the latest pairing code expires. `nitipan node pair` writes it, `rekey` removes it. |
 | `broker/presence.json`| The node's presence record. Commands that need the broker read it to find a live node.   |
 
 `node-key` is the bearer key the broker pins to this machine's label. Its fingerprint is what you approve on the broker
@@ -178,6 +179,41 @@ or its directory, it treats the flag as set.
 The node removes `broker/presence.json` when it stops. A command that needs the broker and finds no live node fails at
 once with "node not running". See [Troubleshooting](troubleshooting.md).
 
+## Waiting to be accepted
+
+With cross-user features on, the broker refuses a machine that nobody bound to a user. It also refuses a machine bound
+to another user while the features are off. The node then waits. It keeps its usual retries, at most 30 seconds apart,
+but pings the broker instead of registering. A ping stores nothing and counts against no
+[registration limit](broker.md#registration-limits). The node registers again when the ping succeeds, or when the broker
+no longer knows its key.
+
+The log shows the refusal after `lost the broker:`, and then once:
+
+```
+waiting for the broker to accept this node. It pings the broker and does not register, except while a pairing code from 'nitipan node pair' is unexpired
+```
+
+While it only pings and the broker answers that it still refuses the machine, the node logs nothing more. A ping that
+fails in any other way is logged after `cannot ping the broker:`, once for each new failure. That covers a broker that
+is down, a certificate that expired, and a proxy's error. A machine approved or bound meanwhile connects within 30 seconds.
+
+While a pairing code is unexpired, the node keeps registering, so that the broker does not take the machine for an idle
+one and drop its code. `nitipan node pair` records the expiry in `pairing-window`, by this machine's clock, as 10
+minutes after it sent the code. When it cannot write the file, it warns and still prints the code.
+
+## A renewal the broker did not make
+
+The broker may answer one lease of a renewal with `not_renewed`. It still holds the lease, so the lease is not lost. The
+node keeps it, asks again on its next pass, and tells the holder once:
+
+```
+your broker lease <id> was not renewed: the broker refused to renew it for now. It is not lost, but it may be unprotected. nitipan keeps trying
+```
+
+This happens to a node nobody approved, when a lapsed lease would be revived over the
+[write limit](broker.md#how-often-an-unapproved-node-may-write). `nitipan renew` then exits 12, and so does a push that
+needs a lease check.
+
 ## Upgrades
 
 ### The node restarts itself
@@ -185,6 +221,7 @@ once with "node not running". See [Troubleshooting](troubleshooting.md).
 The node checks its own executable every 5 seconds. When the file changes, the node logs
 `the executable changed. Exiting so launchd restarts it.` and exits with status 0. launchd then starts it again on the
 new binary. After `make install`, the node is on the new version within a few seconds. No `launchctl` step is needed.
+A node with no connection to the broker restarts the same way, whether the broker refuses it or is out of reach.
 
 This works because the plist names the stable `nitipan` path on PATH. A plist that names a versioned path would keep
 running an old binary, or fail once an upgrade deletes it. Run `setup node` again and replace such a plist.
@@ -200,6 +237,10 @@ answers a newer one with an explicit error, never by dropping a request.
   plist. Check that the plist's program is the `nitipan` that PATH finds.
 - A "broker too old" error means the node or the CLI asked the broker for a call it does not serve. The error says
   the broker does not serve the call. Upgrade the broker. See [Running the broker](broker.md).
+
+- The CLI and the node are the same `nitipan` binary. One that predates `not_renewed` reads it in `nitipan renew` and
+  in a push's lease check as a lease the broker has no record of. Its node ignores it and keeps the lease. Upgrade
+  `nitipan`.
 
 A request more than one day old by the machine's clock is refused by the node with "request expired". Run the command
 again.
@@ -224,6 +265,9 @@ Retire the old key first.
 
    Mail still queued for the label waits for its next approved key. Mail stored on the old machine and never read
    bounces to its senders without its body.
+
+   For a machine that will not come back, run `nitipan broker delete <label>` next and stop here. See
+   [Users and access](users-and-access.md).
 
 2. On the machine, generate a new key:
 
@@ -250,6 +294,15 @@ Retire the old key first.
 
 Do not approve the old key again. A forgotten key that registers again only waits as pending. It gets no mail, and it
 is refused for leases while cross-user features are on.
+
+## A deleted label
+
+`nitipan broker delete <label>` on the broker host removes the label. A node that still runs on that machine registers
+again as a new, unapproved label. At the next renewal the broker accepts, its holders get a notice that it had no record
+of their lease. Claim it again.
+
+A node on a different machine that derives the same label is refused. The error names both machines and
+`nitipan broker delete <label>`. Run that command only when the old machine is gone.
 
 ## Logs
 

@@ -453,7 +453,7 @@ func TestNodeExitsWhenItsExecutableChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := run.wait(t, 5*time.Second); !errors.Is(err, ErrExecutableChanged) {
+	if err := run.wait(t); !errors.Is(err, ErrExecutableChanged) {
 		t.Errorf("Run = %v, want ErrExecutableChanged", err)
 	}
 }
@@ -477,7 +477,7 @@ func TestNodeExitsWhenItsExecutableIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := run.wait(t, 5*time.Second); !errors.Is(err, ErrExecutableChanged) {
+	if err := run.wait(t); !errors.Is(err, ErrExecutableChanged) {
 		t.Errorf("Run = %v, want ErrExecutableChanged", err)
 	}
 }
@@ -781,7 +781,8 @@ func TestAStalledBrokerCallEndsTheSessionSoTheNodeReconnects(t *testing.T) {
 	old := callTimeout
 	callTimeout = 300 * time.Millisecond
 
-	defer func() { callTimeout = old }()
+	// A cleanup and not a defer, so the restore runs after the node that reads the value has stopped.
+	t.Cleanup(func() { callTimeout = old })
 
 	r := newRig(t)
 

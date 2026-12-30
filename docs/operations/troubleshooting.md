@@ -248,6 +248,7 @@ Bounce reasons include:
 - `the recipient's machine stayed unapproved or forgotten for 7 days`
 - `the recipient's machine was forgotten with the message stored but unread`
 - `the recipient's machine was bound to a different user`
+- `the recipient's machine was deleted from the broker`
 - `sender no longer allowed`
 - ``recipient holds no `shared` lease``
 
@@ -374,7 +375,7 @@ nitipan: could not verify: the broker could not say whether .... This is not a l
 ```
 
 The push needed the broker's answer and could not get it. It exits 12. Causes include an unreachable broker, a node
-that is not running, and a remote whose fence refs could not be listed. The push is neither allowed nor a lost lease.
+that is not running, a lease the broker did not renew, and a remote whose fence refs could not be listed. The push is neither allowed nor a lost lease.
 Fix the broker or the node, then push again.
 
 ### Contention
@@ -453,6 +454,51 @@ git config --unset nitipan.origin.atomic
 
 When `fence` is set beside a leftover `atomic = false`, `fence` wins. The line still prints, because an older hook still
 obeys the old key.
+
+## The broker refuses a call for a limit
+
+The broker refuses some calls for their size, and holds a machine nobody approved to counts and rates. See
+"Storage and write limits" in [Running the broker](broker.md#storage-and-write-limits).
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (too_large): the whole claim is 40960 bytes, and the limit is 32768. Claim fewer paths at once, or shorten the description
+```
+
+The claim is too large. It applies to approved machines too. A claim of one checkout with about 320 submodules is over
+it, and naming fewer paths does not help then. Claim a path inside one submodule instead.
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (unavailable): the broker holds at most 64 leases for a machine nobody approved, and this one holds that many. ...
+```
+
+A count or the byte budget is used up. Approving the machine, with the command the message names, lifts all three. What
+else helps depends on the limit the message names:
+
+- At the lease count, release leases you are done with.
+- At the count of request results, or at the byte budget, a release does not help, since it stores a result too. Wait for
+  results to expire, 7 days after their requests. Releasing still works.
+
+```
+nitipan: the broker call for claim failed: calling /v1/claim: broker refused (unavailable): the broker limits how often a machine nobody approved may change what it stores, and this one is over the limit. It may try again in 1 s. ...
+```
+
+Wait and run the command again, or approve the machine.
+
+## The sign-in page refuses a sign-in
+
+`Sign-in failed: invalid or expired state` and `Invalid token` mean the broker no longer holds your sign-in. Open
+`/signin` and start again. The broker drops a sign-in in these cases:
+
+- More than 15 minutes passed since you started it.
+- The broker restarted.
+- More than 10,000 sign-ins started after yours before the provider answered, as in a flood. A form already shown goes
+  only when shown forms fill that number by themselves. See [sign-in limits](broker.md#sign-in-limits).
+- You already submitted the form. Each form works once.
+- You are not admitted, and you reloaded the pending admission page. The broker drops your sign-in when it shows that
+  page.
+
+`Sign-in failed: state already used` means the callback ran twice for a sign-in that leads to a form, such as after a
+reload of the form. Start again.
 
 ## A lease was broken
 

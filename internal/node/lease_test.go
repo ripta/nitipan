@@ -908,3 +908,143 @@ func TestVersionOneRequestsOfLaterKindsAreRefused(t *testing.T) {
 		return err == nil && rep.Error != nil && rep.Error.Code == handoff.CodeTooOld
 	})
 }
+
+// TestARenewalTheBrokerDidNotMakeKeepsTheLeaseAndTellsTheHolder catches the new result code read as a
+// lease that is gone, which drops the sidecar, or ignored, which leaves the holder unaware.
+func TestARenewalTheBrokerDidNotMakeKeepsTheLeaseAndTellsTheHolder(t *testing.T) {
+	lr := newLeaseRig(t, nil)
+	l := grantedLease(t, mustReply(lr.claim(anchorA, "/work/a", record.LivenessProcess)))
+
+	refuse := func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != wire.PathRenew {
+			return false
+		}
+
+		_ = json.NewEncoder(w).Encode(wire.Renewed{
+			Version: wire.Current, Results: []wire.RenewResult{{ID: l.ID, Code: wire.CodeNotRenewed}},
+		})
+
+		return true
+	}
+	lr.intercept.Store(&refuse)
+
+	lr.waitNotice("was not renewed")
+
+	if _, err := handoff.ReadSidecar(lr.state, l.ID); err != nil {
+		t.Errorf("the sidecar is gone: %v", err)
+	}
+
+	for _, n := range lr.notices() {
+		if strings.Contains(n.Detail, "no record") {
+			t.Errorf("notice = %q", n.Detail)
+		}
+	}
+}
+
+type unheldFactTest struct {
+	Name  string
+	State string
+
+	// Sidecar is the content of the lease's sidecar file, and empty for none.
+	Sidecar string
+	Acked   bool
+}
+
+var unheldFactTests = []unheldFactTest{
+	{Name: "a taken lease with no sidecar", State: wire.StateTaken, Acked: true},
+	{Name: "an ended lease with no sidecar", State: wire.StateEnded, Acked: true},
+	{Name: "a live lease with no sidecar", State: wire.StateLive},
+	{Name: "a sidecar that cannot be read", State: wire.StateEnded, Sidecar: "not a sidecar"},
+}
+
+// TestAnEndFactWithNoSidecarIsAcked catches a fact the node can tell nobody about and never acks, which
+// the broker would count against this machine for ever.
+// TestABreakThatClearsAnUnheardEndTellsTheHolder catches a holder that never learns who ended its lease,
+// because a break from this machine cleared the end fact before the stream delivered it.
+func TestABreakThatClearsAnUnheardEndTellsTheHolder(t *testing.T) {
+	r := newRig(t)
+
+	// The stream stays open and delivers nothing, as a half-open one does. Snapshot answers stop carrying
+	// leases once hide is set, so only the break's own reply can tell the node.
+	var hide atomic.Bool
+
+	stuck := func(w http.ResponseWriter, req *http.Request) bool {
+		switch {
+		case req.URL.Path == wire.PathSnapshot && hide.Load():
+			_ = json.NewEncoder(w).Encode(wire.SnapshotAck{Version: wire.Current})
+		case req.URL.Path == wire.PathStream:
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			for {
+				_, _ = io.WriteString(w, ": keepalive\n\n")
+
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+
+				select {
+				case <-req.Context().Done():
+					return true
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		default:
+			return false
+		}
+
+		return true
+	}
+	r.intercept.Store(&stuck)
+
+	// No heartbeat means no renewal that would report the lease as missing.
+	lr := newLeaseRigOn(t, r, func(o *Options) { o.Heartbeat = time.Hour })
+	lease := grantedLease(t, mustReply(lr.claim(anchorA, "/work/a", record.LivenessProcess)))
+
+	hide.Store(true)
+
+	// The first break ends the lease and the second clears its end fact.
+	for range 2 {
+		body, err := json.Marshal(handoff.BreakBody{ID: lease.ID, Force: true, By: record.Holder{Agent: "breaker"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rep := lr.submit(handoff.Request{ID: state.NewID(), Kind: handoff.KindBreak, CreatedAt: time.Now(), Body: body})
+
+		var res wire.Result
+		if err := json.Unmarshal(rep.Body, &res); err != nil || res.Code != wire.CodeBroken {
+			t.Fatalf("break = %+v, %v, reply error %+v", res, err, rep.Error)
+		}
+	}
+
+	lr.waitNotice("was broken by breaker")
+
+	if _, err := handoff.ReadSidecar(lr.state, lease.ID); err == nil {
+		t.Error("the sidecar stayed after its holder was told")
+	}
+}
+
+func TestAnEndFactWithNoSidecarIsAcked(t *testing.T) {
+	for _, test := range unheldFactTests {
+		t.Run(test.Name, func(t *testing.T) {
+			n := &Node{opts: Options{StateDir: t.TempDir()}, book: newBook()}
+
+			if test.Sidecar != "" {
+				dir := filepath.Join(n.opts.StateDir, handoff.HeldDir)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Join(dir, anchorA+".json"), []byte(test.Sidecar), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			n.onLease(wire.Lease{ID: anchorA, State: test.State, Revision: 2}, false)
+
+			if got := n.book.takeAcked(); (len(got) == 1) != test.Acked {
+				t.Errorf("acked %v, want acked %v", got, test.Acked)
+			}
+		})
+	}
+}

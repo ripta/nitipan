@@ -2,7 +2,7 @@
 
 **Status:** implemented
 **Created:** 2026-10-18
-**Updated:** 2026-11-09
+**Updated:** 2026-12-23
 
 ## Dependencies
 
@@ -207,6 +207,7 @@ verified HTTPS. Mail across users waits on NIT-006.
   fingerprint, which the node prints locally, and pins the pending key that matches it. A fingerprint no pending key has
   is recorded, and the label pins the first key that presents it. Every other pending key for the label is discarded, so
   a host that submits a key of its own cannot block the approval. Amended 2026-11-08; see Decision Log
+  Superseded in part by NIT-011; see Decision Log.
 - A different key for a pinned label is refused whether or not the old stream is live, for leases as well as mail.
   Labels the broker saw before mail shipped are not pinned automatically. Each needs the same approval. Until then the
   label keeps NIT-004's live-stream key rule for leases, and its stream receives no mail. Approval closes a stream that
@@ -217,6 +218,7 @@ verified HTTPS. Mail across users waits on NIT-006.
   Mail already stored on the forgotten machine and never read bounces to its senders without its body, since the
   broker no longer holds it. Under NIT-006, when the next key binds the label to a different user, the queued mail
   bounces instead. Amended 2026-11-08; see Decision Log
+  Superseded in part by NIT-011; see Decision Log.
 - A node sends and accepts mail only when its broker address is HTTPS with a certificate it verifies. A node on plain
   HTTP gets leases but no mail, and its error says why
 - The broker stamps each message's sender from the authenticated connection and ignores any sender field the client
@@ -389,6 +391,7 @@ read is returned to the sender with the reason.
   pending or forgotten past 7 days, or the recipient's label was forgotten with the mail stored but unread. NIT-006
   adds "sender no longer allowed", "recipient holds no `shared` lease", and a label rebound to a different user, for
   cross-user mail. Amended 2026-10-24; see Decision Log
+  Superseded in part by NIT-011; see Decision Log.
 - 7 days matches NIT-004's retention of request outcomes, and outlasts a laptop shut over a weekend. It is a constant,
   not a field
 - A bounce or a stage update never produces a stage update or a bounce of its own. A bounce that cannot reach its
@@ -909,6 +912,11 @@ Check to test, by the bullet order above:
   with at most one helper attempt per poll and failed recipients rotated behind others. Per-recipient errors are
   reported without aborting healthy recipients, and a rejected helper batch no longer skips later batches. These
   repairs honor the settled idle-delivery and ring-only rules; the design is unchanged.
+- 2026-12-23: "Auth" and "Delivery guarantees" are superseded in part by NIT-011. "Auth" said the broker pins a key
+  "when the user approves the label on the broker host", and NIT-011 also lets the user approve a fingerprint before
+  the broker has seen its label. "Auth" also said "Mail queued for a forgotten label is kept for the label's next
+  approved key". That still holds until the owner deletes the label. The delete bounces the mail to its senders.
+  "Delivery guarantees" listed the bounce reasons, and gains "the recipient's machine was deleted from the broker".
 
 ## References
 

@@ -189,6 +189,24 @@ func TestAHostWithoutAtomicPushGetsALeaseCheckThatRenewsThenRefusesALostLease(t 
 	wantContains(t, "stderr", lost.Stderr, "lease check, which is not fencing", "the broker has no record of lease")
 }
 
+// TestALeaseCheckPushWhoseRenewalWasNotMadeIsNotALostLease catches the new result code read as a lost
+// lease, which tells the agent to stop for good.
+func TestALeaseCheckPushWhoseRenewalWasNotMadeIsNotALostLease(t *testing.T) {
+	pw := newPushWorld(t, "receive.advertiseAtomic", "false")
+
+	pw.install(1)
+	wantStatus(t, pw.claim1("--scope", "svc"), exitcode.OK)
+	pw.uninstall(1)
+
+	pw.commitIn(pw.repo1, "svc/a.txt")
+	pw.f.notRenewed.Store(true)
+
+	res := pw.m1.w.run(pw.c1, "push", "origin", "main")
+	wantStatus(t, res, exitcode.CouldNotVerify)
+	wantContains(t, "stderr", res.Stderr, "did not renew lease", "not a lost lease")
+	wantAbsent(t, "stderr", res.Stderr, "no record", "Stop pushing")
+}
+
 func TestThePushOfAnAgentWithNoLeaseNeedsTheBrokerOnlyWhereAFenceSitsAbove(t *testing.T) {
 	pw := newPushWorld(t)
 

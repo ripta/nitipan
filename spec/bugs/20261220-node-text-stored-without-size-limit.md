@@ -1,6 +1,6 @@
 # The broker stores text from a node with no size limit
 
-**Status:** open
+**Status:** fixed
 
 ## Observed
 
@@ -35,6 +35,12 @@ Each overlap in a result also repeats the claim itself. With a 4 KB claim descri
 Refuse a `liveness` that is not a known value. Limit the length of every text field a node sends that the broker can store.
 Limit the total size of a stored result too.
 
-NIT-011 covers the fields of a claim. Limits on the rest wait on a pending override there. The design call is
-whether to refuse an oversize mirrored lease or treat it as unknown. Refusing the whole snapshot would end the node's
-session.
+Built under NIT-011:
+
+- A claim with an oversize field is refused and stores nothing
+- A release or a break cuts the holder text it stores, and is never refused for its size
+- A mail ack's reason is cut. An oversize sending agent or expired message body is refused
+- A mirrored lease with an oversize field is kept as one the broker cannot read, under its ID. One with an oversize ID is
+  dropped. The snapshot is accepted, since refusing it would end the node's session
+- A renewal whose liveness is not a known value is not renewed
+- A stored result has a total size limit, and an unapproved label has a byte budget
