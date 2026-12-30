@@ -52,34 +52,23 @@ stays.
 
 ## The image
 
-The `nitipan-main` build pushes the image to Artifact Registry, in the project that runs the build:
+The `nitipan-main` build pushes the image to the `gcr.io` repository of the project that runs the build:
 
 ```
-<location>-docker.pkg.dev/<build-project>/<repository>/nitipan:<full commit SHA>
+gcr.io/<build-project>/nitipan:<full commit SHA>
 ```
 
-The build config defaults the location to `us-central1` and the repository to `nitipan`. Pull request builds push
-nothing.
-
-A push does not create a repository. Before the first build on `main`, create a private one, and give the main
-trigger's service account the writer role on it:
-
-```sh
-gcloud artifacts repositories create nitipan --repository-format=docker \
-  --location=us-central1 --project=<build-project>
-
-gcloud artifacts repositories add-iam-policy-binding nitipan \
-  --location=us-central1 --project=<build-project> \
-  --member=serviceAccount:<trigger-service-account> --role=roles/artifactregistry.writer
-```
+That repository already exists in a project that builds images, so there is nothing to create. Pull request builds
+push nothing.
 
 ### Pull access
 
-The cluster's pull identity needs the reader role on the repository. On GKE that identity is the nodes' service account:
+The cluster's pull identity needs read access to the project's `gcr.io` repository. On GKE that identity is the nodes'
+service account:
 
 ```sh
-gcloud artifacts repositories add-iam-policy-binding nitipan \
-  --location=us-central1 --project=<build-project> \
+gcloud artifacts repositories add-iam-policy-binding gcr.io \
+  --location=us --project=<build-project> \
   --member=serviceAccount:<node-service-account> --role=roles/artifactregistry.reader
 ```
 
@@ -116,7 +105,7 @@ resources:
 
 images:
   - name: nitipan
-    newName: <location>-docker.pkg.dev/<build-project>/<repository>/nitipan
+    newName: gcr.io/<build-project>/nitipan
     newTag: "<full commit SHA>"
 
 secretGenerator:
@@ -493,7 +482,7 @@ spec:
   terminationGracePeriodSeconds: 1
   containers:
     - name: helper
-      image: <location>-docker.pkg.dev/<build-project>/<repository>/nitipan:<full commit SHA>
+      image: gcr.io/<build-project>/nitipan:<full commit SHA>
       command: ["sleep", "3600"]
       volumeMounts:
         - name: data

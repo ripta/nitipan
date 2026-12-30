@@ -220,10 +220,8 @@ Amended 2026-12-23; see Decision Log.
   its shell scripts are only syntax-checked and run against a stand-in for the Docker client.
 - `make ci` would have failed on Linux at its lint step, on a conversion that only macOS needs. That is fixed, and
   `make ci` now lints the Linux build too.
-- Before the first build on main, the user creates a private Docker repository in Artifact Registry, with the name and
-  location that the build config's substitutions default to, and gives the main trigger's account the writer role on it.
-  A push does not create a repository, so that build would pass every test and then fail to push. This is where "The
-  image repository is never public" takes effect.
+- The image goes to `gcr.io/$PROJECT_ID/nitipan`, the build project's existing repository. Nothing is created before the
+  first build on main. "The image repository is never public" takes effect in that repository's IAM.
 - The image's user and group are 10001. See Decision Log.
 - Only the `nitipan-main` trigger pushes, and the push records no digest in the build result. See Decision Log.
 - The build config runs only from a trigger. See Decision Log.
@@ -384,8 +382,10 @@ The checks that need a Cloud Build run or the user's cluster.
   still refused.
 - 2026-12-23 (run best guess): `--insecure` logs its warning whenever it is set, with or without a certificate.
 - 2026-12-23 (run best guess): The image's user and group are both 10001. No document names a number.
-- 2026-12-23 (run best guess): The Artifact Registry repository is `nitipan` in `us-central1`, the triggers' region. Both
-  are substitutions that a trigger can override. The image is tagged with the full commit SHA.
+- 2026-12-23 (run best guess): The image is tagged with the full commit SHA.
+- 2026-12-29: The user ruled that the image goes to the build project's existing `gcr.io` repository, as
+  `gcr.io/$PROJECT_ID/nitipan`. It replaces a run's best guess of a new `nitipan` repository in `us-central1`, which
+  someone would have had to create.
 - 2026-12-23 (run best guess): The build pushes in a step of its own, since an `images:` block would push from every
   build. The build result then records no digest.
 - 2026-12-23 (run best guess): The push runs only when the branch is `main`, there is no pull request number, and the

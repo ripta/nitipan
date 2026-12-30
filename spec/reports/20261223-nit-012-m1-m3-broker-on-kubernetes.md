@@ -30,8 +30,8 @@ The guide's GKE details come from Google's documentation and have not been appli
 No Linux code and no image has ever run. The `statfs` call is only cross-compiled on the development machine. No
 image was built, and Docker never read the Dockerfile. Both first run on Cloud Build under M4. See "M1" and "M2".
 
-Before the first build on `main`, a private Artifact Registry repository must exist, and the main trigger's account
-needs the writer role on it. Without it, that build passes every test and fails at the push. See "M2".
+The image goes to the build project's existing `gcr.io` repository, so nothing is created before the first build on
+`main`. The user ruled that on 2026-12-29, in place of the new repository this run first chose. See "M2".
 
 ## Run state
 
@@ -158,9 +158,9 @@ Commits, in order:
     Secret would. It waits for `/healthz`, stops the broker, and requires exit 0. It prints the volume's filesystem
     type.
   - The push runs only when the branch is `main`, `$_PR_NUMBER` is empty, and the trigger is `nitipan-main`.
-  - The image goes to `${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan`, tagged with the full
+  - The image goes to `gcr.io/$PROJECT_ID/nitipan`, the build project's existing repository, tagged with the full
     commit SHA. No project name is committed.
-- **Published artifact.** One pair: the container image, to the build project's Artifact Registry repository. Its
+- **Published artifact.** One pair: the container image, to the build project's `gcr.io` repository. Its
   visibility is private, because the user ruled that the image repository is never public. The build config sets no
   visibility. The repository's IAM does.
 

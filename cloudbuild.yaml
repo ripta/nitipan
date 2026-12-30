@@ -4,10 +4,6 @@
 # - Push checks the trigger's name as well as the branch, so that under this file as committed only
 #   nitipan-main pushes. A pull request build runs its own copy of the file.
 
-substitutions:
-  _AR_LOCATION: us-central1
-  _AR_REPOSITORY: nitipan
-
 steps:
   - id: CI
     name: 'golang:1.27-trixie'
@@ -19,7 +15,7 @@ steps:
     args:
       - 'build'
       - '-t'
-      - '${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA'
+      - 'gcr.io/$PROJECT_ID/nitipan:$COMMIT_SHA'
       - '--build-arg'
       - 'VERSION=$COMMIT_SHA'
       - '--label'
@@ -36,7 +32,7 @@ steps:
 
   - id: Check-Image
     name: 'gcr.io/cloud-builders/docker'
-    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA']
+    env: ['IMAGE=gcr.io/$PROJECT_ID/nitipan:$COMMIT_SHA']
     entrypoint: 'bash'
     args:
       - '-c'
@@ -52,7 +48,7 @@ steps:
 
   - id: Start-Test
     name: 'gcr.io/cloud-builders/docker'
-    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA']
+    env: ['IMAGE=gcr.io/$PROJECT_ID/nitipan:$COMMIT_SHA']
     entrypoint: 'bash'
     args:
       - '-c'
@@ -85,7 +81,7 @@ steps:
 
   - id: Push
     name: 'gcr.io/cloud-builders/docker'
-    env: ['IMAGE=${_AR_LOCATION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/nitipan:$COMMIT_SHA', 'BRANCH=$BRANCH_NAME']
+    env: ['IMAGE=gcr.io/$PROJECT_ID/nitipan:$COMMIT_SHA', 'BRANCH=$BRANCH_NAME']
     entrypoint: 'bash'
     args:
       - '-c'
