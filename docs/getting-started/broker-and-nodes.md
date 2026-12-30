@@ -2,7 +2,9 @@
 
 A lease on one machine stops only the sessions on that machine. To coordinate sessions across machines, you run one
 broker and one node per machine. The node mirrors its machine's leases to the broker and forwards the requests that
-sessions hand it. Both run under launchd.
+sessions hand it. Both run under launchd. The broker can also
+[run on Kubernetes](../operations/kubernetes.md), in place of steps 1 to 3 below. Its URL is then the ingress's,
+`https://broker.example.com`, with no `:8443`.
 
 This walkthrough assumes you can already take local leases. See [Your first leases on one machine](local-leases.md).
 The examples use `broker.example.com` for the broker host, `nitipan-broker` for the broker's OS user, and `alice` for
@@ -24,8 +26,9 @@ and install nitipan for it as in [Installing nitipan](install.md).
 Give the broker a TLS certificate and key for `broker.example.com`.
 
 - Mail needs HTTPS. A node that reaches the broker over plain HTTP gets leases and no mail.
-- Without a certificate, the broker refuses to listen on a public or wildcard address. A loopback or private address
-  is allowed in plain HTTP, but the node warns that anyone on the path can read and change leases.
+- Without a certificate, the broker refuses to listen on a public or wildcard address, unless it runs with
+  `--insecure` behind something that terminates TLS. A loopback or private address is allowed in plain HTTP, but the
+  node warns that anyone on the path can read and change leases.
 
 A certificate from a private CA works. Each node then names that CA in its own config.
 
@@ -52,11 +55,11 @@ As `nitipan-broker` on the broker host:
    }
    ```
 
-   `store` is optional. It defaults to `~/Library/Application Support/nitipan/broker.json`, and it must be on a local
-   volume that no sync service owns. See [Running the broker](../operations/broker.md) for every field.
+   `store` is optional on macOS. It defaults to `~/Library/Application Support/nitipan/broker.json`, and it must be on a
+   local volume that no sync service owns. See [Running the broker](../operations/broker.md) for every field.
 
-3. Lock down the config. The broker refuses the file when you do not own it, or when its group or others can write it.
-   The same rule applies to its directory:
+3. Lock down the config. The broker refuses the file when neither you nor root owns it, or when its group or others can
+   write it. You must own its directory, and the same write rule applies to it:
 
    ```
    chmod 700 ~/.config/nitipan
@@ -86,9 +89,12 @@ Run one node for each OS user on a machine.
    {"version": "1.0", "broker": "https://broker.example.com:8443"}
    ```
 
+   Behind an ingress, such as on Kubernetes, use the ingress's URL, `https://broker.example.com`, with no `:8443`.
+
    Add `"ca_file"` with the path of a PEM file when the broker's certificate comes from a private CA. Add `"proxy"` for
-   an HTTP proxy. The node reads only this file, not the environment. The same owner and mode rules apply as for the
-   broker config. See [Running nodes](../operations/nodes.md) for every field.
+   an HTTP proxy. The node reads only this file, not the environment. You must own the file and its directory, and
+   neither may be writable by its group or others. Unlike the broker, the node refuses a file that root owns. See
+   [Running nodes](../operations/nodes.md) for every field.
 
 2. Print the node's LaunchAgent:
 

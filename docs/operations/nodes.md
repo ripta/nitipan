@@ -47,6 +47,8 @@ The smallest file is:
 {"version": "1.0", "broker": "https://broker.example.com:8443"}
 ```
 
+Behind an ingress, such as on Kubernetes, `broker` is the ingress's URL, `https://broker.example.com`, with no `:8443`.
+
 ### Ownership and permissions
 
 The directory `~/.config/nitipan` and the file must be owned by you. Neither may be writable by its group or by others.

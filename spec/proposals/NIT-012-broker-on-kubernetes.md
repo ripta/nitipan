@@ -12,6 +12,10 @@
 
 - NIT-004 — "An --insecure flag allows any listen address" adds an exception to its refusal of a public or wildcard
   address without TLS
+- NIT-004 — "The Linux volume check allows known local filesystems" changes its volume rule. Its M1 built a check off
+  macOS that always fails
+- NIT-004 — "The broker accepts a root-owned config file" changes its config rule. NIT-004 reads `broker.json` like the
+  node config, which refuses a file another user owns
 
 ## Summary
 
@@ -51,6 +55,9 @@ volume such as EBS or GCE Persistent Disk shows up as one of these. NFS, EFS, an
 overlay filesystem and tmpfs are refused too, since both lose the store with the pod.
 
 **Decided by:** new-proposal, 2026-12-20
+**Correctness fix:** the check admits the whole ext family, which is ext2, ext3, and ext4. The three report one magic
+number, `0xef53`, so `statfs` cannot admit ext4 and refuse the other two. Evidence: the `EXT2_SUPER_MAGIC`,
+`EXT3_SUPER_MAGIC`, and `EXT4_SUPER_MAGIC` constants in `golang.org/x/sys`. Applied by the work-queue run, 2026-12-23.
 
 ### One replica with a persistent volume
 
@@ -142,9 +149,10 @@ None.
 
 ## Risks
 
-- **A public ingress exposes open registration** — likelihood: low, impact: medium. An unapproved host can grow the store
-  without bound. See `spec/bugs/20261220-registration-grows-store-without-bound.md`.
-  Mitigation: the docs say to keep the ingress on a private network until NIT-011 fixes it.
+- **A public ingress exposes open registration** — likelihood: low, impact: medium. Any host that reaches the broker can
+  register a node and start a sign-in. NIT-011 bounds what an unapproved host can store and how often it may write, but
+  it does not keep that host out. Amended 2026-12-23; see Decision Log.
+  Mitigation: the docs say to keep the ingress on a private network.
 - **Someone passes `--insecure` with no TLS in front** — likelihood: low, impact: medium. Node credentials then cross
   the network in the clear.
   Mitigation: the flag is off by default, its name says what it does, and the broker logs a warning at start.
@@ -152,26 +160,28 @@ None.
   on every pod address without TLS, so a pod in another namespace reaches open registration and node traffic past any
   ingress allowlist.
   Mitigation: the docs say to admit only the ingress controller to the broker's pods with a NetworkPolicy.
-- **The registration mitigation leans on NIT-011, which is still in design** — likelihood: medium, impact: low.
-  NIT-011 adds a `trusted_proxies` broker setting so that its rate limits see each node's address behind an ingress.
-  Without it, every node behind this ingress shares one allowance. NIT-011's design can still shift.
-  Accepted: the docs' advice to keep the ingress on a private network stands on its own, whatever NIT-011 decides.
-  The M3 docs name the ingress in `trusted_proxies` once the broker has that setting.
+- **The rate limits behind an ingress depend on `trusted_proxies`** — likelihood: medium, impact: low. NIT-011 added the
+  broker setting so that its rate limits see each node's address behind an ingress. When the list misses a hop, every
+  node behind this ingress shares one allowance. Amended 2026-12-23; see Decision Log.
+  Accepted: the docs' advice to keep the ingress on a private network stands on its own. The Kubernetes docs say to set
+  `trusted_proxies` to every hop.
 - **An upgrade cannot be rolled back without a backup** — likelihood: medium, impact: medium. A newer broker stamps the
   store with its own version as it opens it, and an older broker refuses that store. This is a one-way door on every
   upgrade that changes the store's version.
-  Mitigation: the upgrade docs take a backup before each upgrade, and M3 checks a restore on the user's cluster.
+  Mitigation: the upgrade docs take a backup before each upgrade, and M4 checks a restore on the user's cluster.
 
 ## Milestones
 
 ### M1: Broker changes
 
-**Status:** NOT STARTED
+**Status:** DONE
+
+Amended 2026-12-23; see Decision Log.
 
 - The broker opens a store on ext4, XFS, or Btrfs on Linux
 - The broker refuses a store on NFS, CephFS, overlay, tmpfs, or an unknown type, and the error names the type
 - The macOS check behaves as before
-- `make ci` and Cloud Build pass, including on a container whose temp directory is an overlay filesystem
+- `make ci` passes
 - The broker loads a config file that root owns, and still refuses one that a third user owns
 - The node's config rules are unchanged: it still refuses a config file that root owns
 - With `--insecure`, the broker starts on `0.0.0.0` without TLS and logs a warning
@@ -179,38 +189,113 @@ None.
 - Cross-user features still refuse to turn on there
 - `GET /healthz` answers 200 without a key
 
+**As built:**
+
+- Nothing Linux runs on the development machine. The verdict on each filesystem type is tested on macOS. The `statfs`
+  call that feeds it is only cross-compiled, and first runs under M4.
+- ext2 and ext3 are admitted beside ext4. See Decision Log.
+- The root owner is proven through a substituted owner lookup, since no test can create a root-owned file.
+- Root may own the broker's config file only, not its directory.
+- The `--insecure` warning is logged whenever the flag is set, with or without a certificate.
+- The late refusal of a store at the root of a volume is filed as
+  [a bug](../bugs/20261223-broker-writes-store-before-refusing-its-directory.md).
+- The Cloud Build check moved to M4. See Decision Log.
+
 ### M2: Container image
 
-**Status:** NOT STARTED
+**Status:** DONE
 
+Amended 2026-12-23; see Decision Log.
+
+- The Dockerfile builds the broker with a non-root numeric user that has a passwd entry
+- The build config runs `make ci`, builds the image, starts the broker in it with its store on a mounted volume, and
+  pushes only on main
+- The build config's start test waits for `/healthz`, sends `SIGTERM` and expects a clean exit, and prints the mounted
+  volume's filesystem type
+- The build config passes the plugin's `validate-cloudbuild.py`
+
+**As built:**
+
+- No image was built and no build ran. The Dockerfile has never been read by Docker. The build config is validated, and
+  its shell scripts are only syntax-checked and run against a stand-in for the Docker client.
+- `make ci` would have failed on Linux at its lint step, on a conversion that only macOS needs. That is fixed, and
+  `make ci` now lints the Linux build too.
+- The image goes to `gcr.io/$PROJECT_ID/nitipan`, the build project's existing repository. Nothing is created before the
+  first build on main. "The image repository is never public" takes effect in that repository's IAM.
+- The image's user and group are 10001. See Decision Log.
+- Only the `nitipan-main` trigger pushes, and the push records no digest in the build result. See Decision Log.
+- The build config runs only from a trigger. See Decision Log.
+- M4's first build is the first test of each of these:
+  - a worker is fast enough for `internal/cli` to fit `go test`'s 10-minute package limit, and for the whole build to fit
+    its timeout
+  - `make ci` passes on Linux, as root. The tests have never run there
+  - a Docker volume on a worker is on ext4, XFS, or Btrfs
+  - `docker cp` leaves the config owned by root. The start test fails the build otherwise
+  - `$_PR_NUMBER` is empty on a `nitipan-main` build
+  - the `curl` builder image takes the probe's flags and reaches the broker over its network
+
+### M3: Kustomize base and docs
+
+**Status:** DONE
+
+Amended 2026-12-23; see Decision Log.
+
+- The base renders with `kustomize build`, and names no registry path or project
+- The base's `runAsUser` and `fsGroup` match the uid and gid of the image's passwd entry
+- The docs say how a deployment sets its image, and how its cluster's pull identity gets the reader role
+- `docs/operations/` covers deploying, upgrading, and backing up the broker on Kubernetes. That includes rolling
+  back an image that never became ready, which takes deleting the stuck pod
+- The upgrade docs take a backup of the store before each upgrade. A newer broker can rewrite the store at a version
+  the older one refuses, so a rollback past that point restores the backup
+- The docs say how to recover when the broker refuses a store directory that is open to its group
+- The NetworkPolicy docs say the policy takes effect only on a cluster that enforces NetworkPolicy
+- When the broker has NIT-011's `trusted_proxies` setting, the Kubernetes docs set it to every proxy hop in front of the
+  broker, such as both the front end and the load balancer of GKE's HTTP(S) load balancer. A missing hop counts every
+  node as one source
+
+**As built:**
+
+- The base is at `deploy/kustomize/base`, and the Kubernetes guide is `docs/operations/kubernetes.md`. `make render`
+  builds the base with Kustomize v5.8.3, and `make ci` runs it.
+- A Go test holds the base to the Dockerfile's uid and gid, to a neutral image name, and to a config the broker loads.
+- No manifest or command in the guide has run against a cluster. The guide says so.
+- The first drafts of the guide's overlay examples built with Kustomize. The internal load balancer's ingress and the
+  Service annotations were written after that, and have not been built. Nothing checks any example against the
+  Kubernetes or GKE schemas.
+- M4 is the first test of these assumptions:
+  - the config Secret's mode 0440 is readable by the broker, because `fsGroup` gives a Secret's files that group
+  - the single-file mount leaves the config directory owned by the broker's user
+  - GKE's HTTP(S) load balancer passes the node's stream once the backend service timeout is raised
+  - the `gce-internal` class annotation creates the internal load balancer
+  - the NEG annotation gives the ClusterIP Service container-native load balancing
+  - the proxies connect from the proxy-only subnet, and the health checks from `35.191.0.0/16`
+  - Cloud Build's `make ci` step can install Kustomize and render inside the guessed 1800 s timeout
+- The `trusted_proxies` check applied, since NIT-011 is implemented.
+- The base's location, its test, the Kustomize version, and the Secret's shape are best guesses. See Decision Log.
+- The base widens [the listener bug](../bugs/20261220-cross-user-listener-unchecked-at-start.md), since its `--insecure`
+  wildcard listener lets a moved store run cross-user features over the plain hop from the ingress.
+- The base widens [the key scheme bug](../bugs/20261221-key-scheme-ignores-broker-listener.md), since it makes a TLS
+  proxy in front of a plain-HTTP broker the default setup.
+
+### M4: Live checks
+
+**Status:** NOT STARTED
+**Live after:** NIT-012 M3 deployed
+
+The checks that need a Cloud Build run or the user's cluster.
+
+- Cloud Build passes, including on a container whose temp directory is an overlay filesystem
 - Cloud Build builds the image, and the broker in it runs as a non-root numeric user
 - In Cloud Build, the broker starts in the image with its store on a mounted volume, answers `/healthz`, and exits
   cleanly on `SIGTERM`. That volume reports ext4, XFS, or Btrfs
 - A build on main pushes the image to Artifact Registry, tagged with the commit, and a pull request build does not
 - `nitipan --version` in the image prints the commit
-
-### M3: Kustomize base and docs
-
-**Status:** NOT STARTED
-
-- The base renders with `kustomize build`, and names no registry path or project
-- The base's `runAsUser` and `fsGroup` match the uid and gid of the image's passwd entry
-- The docs say how a deployment sets its image, and how its cluster's pull identity gets the reader role
 - A moved store behaves in the cluster as it did before
 - On the user's cluster, a node registers through the ingress, and `nitipan broker approve` works through `kubectl exec`
 - On the user's cluster, a lease survives deleting the pod
 - On the user's cluster, a node's stream stays connected through the ingress, or the docs name the timeout to raise
-- `docs/operations/` covers deploying, upgrading, and backing up the broker on Kubernetes. That includes rolling
-  back an image that never became ready, which takes deleting the stuck pod
-- The upgrade docs take a backup of the store before each upgrade. A newer broker can rewrite the store at a version
-  the older one refuses, so a rollback past that point restores the backup
 - On the user's cluster, a store restored from a backup into the claim, with the StatefulSet scaled to zero, opens in
   the next pod
-- The docs say how to recover when the broker refuses a store directory that is open to its group
-- The NetworkPolicy docs say the policy takes effect only on a cluster that enforces NetworkPolicy
-- When the broker has NIT-011's `trusted_proxies` setting, the Kubernetes docs set it to every proxy hop in front of the
-  broker, such as both the front end and the load balancer of GKE's HTTP(S) load balancer. A missing hop counts every
-  node as one source. Amended 2026-12-21; see Decision Log.
 
 ## Decision Log
 
@@ -276,6 +361,63 @@ None.
   address. The check now names every hop. It said: "the Kubernetes docs set it to the ingress controller's address
   range".
 - 2026-12-23: Scheduled as NIT-012 M1-M3 in queue.md.
+- 2026-12-23 (run best guess): The checks that need a Cloud Build run or the user's cluster moved to a new M4, and the
+  queue row became `NIT-012 M1-M4`. The run cannot push and nothing Linux runs on the development machine, so it can
+  observe neither. M1's check said "`make ci` and Cloud Build pass, including on a container whose temp directory is an
+  overlay filesystem". M2's checks said "Cloud Build builds the image, and the broker in it runs as a non-root numeric
+  user", "In Cloud Build, the broker starts in the image with its store on a mounted volume, answers `/healthz`, and
+  exits cleanly on `SIGTERM`. That volume reports ext4, XFS, or Btrfs", "A build on main pushes the image to Artifact
+  Registry, tagged with the commit, and a pull request build does not", and "`nitipan --version` in the image prints the
+  commit". M2 now checks what it builds, including what its build config's start test waits for, sends, and prints. M3 lost "A moved store behaves in the cluster as it did before", "On the
+  user's cluster, a node registers through the ingress, and `nitipan broker approve` works through `kubectl exec`", "On
+  the user's cluster, a lease survives deleting the pod", "On the user's cluster, a node's stream stays connected
+  through the ingress, or the docs name the timeout to raise", and "On the user's cluster, a store restored from a
+  backup into the claim, with the StatefulSet scaled to zero, opens in the next pod". The upgrade risk now says M4
+  checks the restore, where it said M3. M3's `trusted_proxies` check dropped its own "Amended 2026-12-21" marker for the
+  milestone's marker. M4's `**Live after:**` line names M3, since its checks read what a Cloud Build run and the
+  user's cluster produce.
+- 2026-12-23 (run best guess, correctness fix): "The Linux volume check allows known local filesystems" says it allows
+  ext4, XFS, and Btrfs and refuses everything else. ext2 and ext3 share ext4's magic number, so the check admits them.
+- 2026-12-23 (run best guess): "A root-owned config file" is read as the file only. A config directory that root owns is
+  still refused.
+- 2026-12-23 (run best guess): `--insecure` logs its warning whenever it is set, with or without a certificate.
+- 2026-12-23 (run best guess): The image's user and group are both 10001. No document names a number.
+- 2026-12-23 (run best guess): The image is tagged with the full commit SHA.
+- 2026-12-29: The user ruled that the image goes to the build project's existing `gcr.io` repository, as
+  `gcr.io/$PROJECT_ID/nitipan`. It replaces a run's best guess of a new `nitipan` repository in `us-central1`, which
+  someone would have had to create.
+- 2026-12-23 (run best guess): The build pushes in a step of its own, since an `images:` block would push from every
+  build. The build result then records no digest.
+- 2026-12-23 (run best guess): The push runs only when the branch is `main`, there is no pull request number, and the
+  trigger is `nitipan-main`. A pull request build's branch can be `main`, and whether this kind of trigger sets the pull
+  request number is unconfirmed. Renaming the main trigger stops the push.
+- 2026-12-23 (run best guess): `make ci` runs as root, as the build image comes. Five `internal/cli` tests skip there.
+- 2026-12-23 (run best guess): The build timeout is 1800s, with no build history to measure. `make ci` takes 224 s at the
+  median on the development machine, and the build also compiles the lint tool and the image. Recompute it after the first successful build.
+- 2026-12-23 (run best guess): The build config is written for triggers only. A build submitted by hand has no commit SHA
+  to tag the image with, and has no pull request number.
+- 2026-12-23 (run best guess): The risk "A public ingress exposes open registration" was stale, since NIT-011 is
+  implemented and the bug it named is fixed. It said: "**A public ingress exposes open registration** — likelihood: low,
+  impact: medium. An unapproved host can grow the store without bound. See
+  `spec/bugs/20261220-registration-grows-store-without-bound.md`. Mitigation: the docs say to keep the ingress on a
+  private network until NIT-011 fixes it." The advice to keep the ingress private stays.
+- 2026-12-23 (run best guess): The second NIT-011 risk was stale for the same reason. It said: "**The registration
+  mitigation leans on NIT-011, which is still in design** — likelihood: medium, impact: low. NIT-011 adds a
+  `trusted_proxies` broker setting so that its rate limits see each node's address behind an ingress. Without it, every
+  node behind this ingress shares one allowance. NIT-011's design can still shift. Accepted: the docs' advice to keep the
+  ingress on a private network stands on its own, whatever NIT-011 decides. The M3 docs name the ingress in
+  `trusted_proxies` once the broker has that setting."
+- 2026-12-23 (run best guess): The base is at `deploy/kustomize/base`, and its test at `deploy/deploy_test.go`. The test
+  reads lines and not YAML, so that the module gains no dependency.
+- 2026-12-23 (run best guess): `bin/kustomize` is a new pinned wrapper at v5.8.3, the newest v5 release. `make ci` runs
+  it through `make render`.
+- 2026-12-23 (run best guess): The config is a generated Secret whose name carries a content hash. An overlay replaces
+  the whole `broker.json` with `behavior: replace`. The file mounts alone at mode 0440.
+- 2026-12-23 (run best guess): The pod sets `runAsGroup` beside `runAsUser` and `fsGroup`, so that its primary group does
+  not depend on the runtime. The claim asks for 1 GiB and names no storage class.
+- 2026-12-23 (run best guess): The correctness fix line on "The Linux volume check allows known local filesystems" said
+  the check "names it as such". No message prints the family's name, since an admitted type returns no error. The words
+  are dropped.
 
 ## References
 

@@ -184,8 +184,54 @@ func TestStoreRefusesASymlinkIntoASyncedFolder(t *testing.T) {
 }
 
 func TestSystemVolumeAcceptsALocalTempDirectory(t *testing.T) {
-	if err := (SystemVolume{}).Local(t.TempDir()); err != nil && !strings.Contains(err.Error(), "cannot check") {
-		t.Errorf("the temp directory read as non-local: %v", err)
+	dir := t.TempDir()
+	want := wantTempVolume(t, dir)
+
+	err := (SystemVolume{}).Local(dir)
+	if (err == nil) != (want == nil) || errors.Is(err, ErrStoreVolume) != errors.Is(want, ErrStoreVolume) {
+		t.Errorf("Local(%s) = %v, want %v", dir, err, want)
+	}
+}
+
+type linuxVolumeTest struct {
+	Name  string
+	Magic uint32
+
+	// Refusal is the type the error names. Empty means the store is allowed there.
+	Refusal string
+}
+
+// The numbers are written out as linux/magic.h gives them, apart from the constants under test.
+var linuxVolumeTests = []linuxVolumeTest{
+	{Name: "ext4", Magic: 0xef53},
+	{Name: "XFS", Magic: 0x58465342},
+	{Name: "Btrfs", Magic: 0x9123683e},
+	{Name: "NFS", Magic: 0x6969, Refusal: "NFS"},
+	{Name: "CephFS", Magic: 0xc36400, Refusal: "CephFS"},
+	{Name: "overlay", Magic: 0x794c7630, Refusal: "overlay"},
+	{Name: "tmpfs", Magic: 0x1021994, Refusal: "tmpfs"},
+	{Name: "FUSE, which the table does not list", Magic: 0x65735546, Refusal: "type 0x65735546"},
+}
+
+// TestLinuxVolumeAllowsOnlyKnownLocalFilesystems catches a type that is wrongly allowed, so that a
+// store is lost with its pod or its fsync never reaches a disk, and a refusal that does not say why.
+func TestLinuxVolumeAllowsOnlyKnownLocalFilesystems(t *testing.T) {
+	for _, tc := range linuxVolumeTests {
+		t.Run(tc.Name, func(t *testing.T) {
+			err := linuxVolume("/data", tc.Magic)
+
+			if tc.Refusal == "" {
+				if err != nil {
+					t.Errorf("linuxVolume(%#x) = %v, want it allowed", tc.Magic, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrStoreVolume) || !strings.Contains(err.Error(), tc.Refusal) {
+				t.Errorf("linuxVolume(%#x) = %v, want a refusal naming %q", tc.Magic, err, tc.Refusal)
+			}
+		})
 	}
 }
 

@@ -29,3 +29,13 @@ This is a design call:
 - Refuse to start, with an error that names both ways out. Nothing crosses the network in the clear, but the owner's own
   leases stop too
 - Start with cross-user features inactive until the listener qualifies, and log a warning
+
+As of 2026-12-23, `nitipan broker --insecure` also permits a wildcard or public listener with no certificate, where
+this file described only a private one. A store moved onto the Kubernetes base keeps the setting on, behind the plain
+hop from the ingress. `docs/operations/kubernetes.md` says how to turn it off.
+
+As of 2026-12-23, note that the first option, refusing to start, conflicts with a user decision. NIT-012 "Cross-user
+features are unchanged", decided by the user on 2026-12-21, says: "A store that is moved keeps its behavior. Moving the
+whole store is how a user keeps what they had, so the broker behaves with it as it did before, cross-user setting
+included." The NIT-012 Decision Log entry for that review gate says the user "ruled that a moved store keeps its
+behavior, so the start refusal and key marking are withdrawn". Ask the user before picking that option.

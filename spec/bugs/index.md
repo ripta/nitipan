@@ -18,7 +18,7 @@ Each bug is a file named `YYYYMMDD-short-name.md`, where the date is when the bu
 | [20261115-late-refusal-anchor-flakes-under-load](20261115-late-refusal-anchor-flakes-under-load.md) | The late-refusal anchor test can fail under load, because its claim gives up on a 300 ms real-time wait | open |
 | [20261220-registration-grows-store-without-bound](20261220-registration-grows-store-without-bound.md) | An unapproved host can grow the broker's store without bound by registering new keys or machine IDs | fixed |
 | [20261220-rebind-bounces-old-users-sent-mail](20261220-rebind-bounces-old-users-sent-mail.md) | A label bound to a new user can receive bounces, with text, of mail the old user sent | open |
-| [20261220-cross-user-listener-unchecked-at-start](20261220-cross-user-listener-unchecked-at-start.md) | Cross-user features stay on when the broker restarts on a plain-HTTP private listener | open |
+| [20261220-cross-user-listener-unchecked-at-start](20261220-cross-user-listener-unchecked-at-start.md) | Cross-user features stay on when the broker restarts on a plain-HTTP listener that is not loopback | open |
 | [20261220-cloud-build-skips-make-ci](20261220-cloud-build-skips-make-ci.md) | Cloud Build runs `go vet` and `go test` instead of `make ci`, so lint, format, race, and build failures pass CI | open |
 | [20261221-key-scheme-ignores-broker-listener](20261221-key-scheme-ignores-broker-listener.md) | A key that crosses a plain hop behind a TLS proxy stays marked as HTTPS, so it does not block turning cross-user features on | open |
 | [20261220-node-text-stored-without-size-limit](20261220-node-text-stored-without-size-limit.md) | The broker stores text from a node, such as a mirrored lease's description, with no size limit | fixed |
@@ -30,3 +30,6 @@ Each bug is a file named `YYYYMMDD-short-name.md`, where the date is when the bu
 | [20261223-broker-commands-print-control-characters](20261223-broker-commands-print-control-characters.md) | Broker-host commands print node and provider text with control characters intact | open |
 | [20261223-list-stalls-against-its-own-node](20261223-list-stalls-against-its-own-node.md) | `nitipan list` waits 5 seconds on a lock its own node needs | open |
 | [20261223-unbound-label-loses-lapsed-leases-with-cross-user-on](20261223-unbound-label-loses-lapsed-leases-with-cross-user-on.md) | An unbound label loses its lapsed leases after 30 days with cross-user features on | open |
+| [20261223-broker-writes-store-before-refusing-its-directory](20261223-broker-writes-store-before-refusing-its-directory.md) | The broker writes its store, and migrates an old one, before it refuses the store's directory | open |
+| [20261223-forget-advice-takes-over-a-coworkers-machine](20261223-forget-advice-takes-over-a-coworkers-machine.md) | The advice printed after `broker forget` binds a coworker's machine to the owner | open |
+| [20261223-lint-wrapper-cache-follows-the-working-directory](20261223-lint-wrapper-cache-follows-the-working-directory.md) | `bin/golangci-lint` keeps its cache relative to the working directory | open |

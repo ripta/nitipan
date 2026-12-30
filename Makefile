@@ -4,6 +4,9 @@ SHELL := bash -o pipefail
 .SUFFIXES:
 MAKEFLAGS += --warn-undefined-variables
 
+# Kustomize directory that render builds. Point it at an overlay to check one.
+KUSTOMIZE_BASE ?= deploy/kustomize/base
+
 # Version embedded in build artifacts. Override with make build VERSION=1.2.3.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -85,11 +88,17 @@ fmt: ## Format the Go source in place
 fmt-check: ## Verify formatting without modifying files
 	bin/golangci-lint fmt --diff ./...
 
-# The Linux code paths are checked only by fixture tests and this cross-compile. The vet runs with
-# cgo off because no Linux C toolchain is assumed on the machine that runs it.
+# The Linux code paths are checked only by fixture tests, this cross-compile, and the lint below. The
+# vet runs with cgo off because no Linux C toolchain is assumed on the machine that runs it.
 .PHONY: vet-linux
 vet-linux: ## Vet the Linux build, for example make vet-linux LINUX_ARCH=arm64
 	GOOS=linux GOARCH=$(LINUX_ARCH) CGO_ENABLED=0 $(GO) vet ./...
+
+# Cloud Build lints on Linux. A type differs by platform there, so a conversion that macOS needs can
+# be one Linux reports as unnecessary. This lint shows that before a build does.
+.PHONY: lint-linux
+lint-linux: ## Lint the Linux build, for example make lint-linux LINUX_ARCH=arm64
+	GOOS=linux GOARCH=$(LINUX_ARCH) CGO_ENABLED=0 bin/golangci-lint run ./...
 
 ##@ Live checks
 
@@ -118,7 +127,14 @@ live-codex: ## Run the Codex live checks on this machine, e.g. make live-codex L
 live-fence-hosts: ## Probe which git hosts take a nitipan push, e.g. make live-fence-hosts LIVE_FENCE_ARGS="--dry-run /path/to/clone"
 	python3 scripts/live-checks/fence-hosts.py $(LIVE_FENCE_ARGS)
 
+##@ Deploy
+
+# A manifest that does not build fails here. Nothing is applied, and no cluster is needed.
+.PHONY: render
+render: ## Build the Kustomize manifests and discard them, e.g. make render KUSTOMIZE_BASE=path/to/overlay
+	bin/kustomize build $(KUSTOMIZE_BASE) >/dev/null
+
 ##@ CI
 
 .PHONY: ci
-ci: fmt-check lint vet-linux test build ## Run exactly what CI runs
+ci: fmt-check lint vet-linux lint-linux test render build ## Run exactly what CI runs

@@ -40,7 +40,7 @@ flowchart LR
 
     subgraph host["Broker host"]
         direction TB
-        broker["nitipan broker<br/>launchd daemon"]
+        broker["nitipan broker<br/>launchd daemon or<br/>Kubernetes pod"]
         store[("Broker store<br/>broker.json")]
         admin["nitipan broker ...<br/>admin commands"]
 
@@ -95,7 +95,7 @@ The `nitipan.<remote>.fence` key follows this rule. See [Pushing](reference/push
 | Agent hooks and plugins | the agent's host process | the CLI, through `nitipan hook ...` with JSON on stdin |
 | git hooks | git, in any checkout with `setup git --install` | the CLI, through `nitipan hook reference-transaction` and `nitipan hook pre-push` |
 | Node | a LaunchAgent, `dev.nitipan.node`, one per user per machine | the state directory, the broker, and idle sessions |
-| Broker | a LaunchAgent on the broker host, as an OS user no agent runs as | its store, its admin socket, nodes, browsers, and the identity provider |
+| Broker | a LaunchAgent on the broker host, as an OS user no agent runs as, or a Kubernetes pod | its store, its admin socket, nodes, browsers, and the identity provider |
 
 The node reads its config from `~/.config/nitipan/node.json`, and the broker from `~/.config/nitipan/broker.json`.
 Neither file is in the state directory. A sandboxed agent can write the state directory, so nothing the node executes

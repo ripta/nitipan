@@ -77,6 +77,7 @@ Getting started:
 Operations:
 
 - [Running the broker](docs/operations/broker.md)
+- [Running the broker on Kubernetes](docs/operations/kubernetes.md)
 - [Running nodes](docs/operations/nodes.md)
 - [Users and access](docs/operations/users-and-access.md)
 - [Troubleshooting](docs/operations/troubleshooting.md)

@@ -251,6 +251,19 @@ func TestTextNamesAbsolutePathsAndQuotesTheExecutable(t *testing.T) {
 	}
 }
 
+// TestSetupTextNamesTheListenRuleBypass catches a listen rule stated without the flag that lifts it.
+func TestSetupTextNamesTheListenRuleBypass(t *testing.T) {
+	text := BrokerText(DaemonInput{
+		Executable: "/usr/local/bin/nitipan",
+		Home:       "/Users/test",
+		UID:        501,
+	})
+
+	if !strings.Contains(text, "nitipan broker --insecure") {
+		t.Error("broker setup text does not name nitipan broker --insecure")
+	}
+}
+
 // TestSetupTextTellsUserToRunBrokerAsNonAgentOSUser tests that the broker setup text tells
 // the user to run the broker as an OS user where no agent session runs.
 func TestSetupTextTellsUserToRunBrokerAsNonAgentOSUser(t *testing.T) {

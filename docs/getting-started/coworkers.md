@@ -8,6 +8,13 @@ It assumes your broker and nodes already work. See [Going multi-machine](broker-
 each step, see [Broker authentication](../reference/broker-auth.md) and
 [Users and access](../operations/users-and-access.md).
 
+The broker steps below are for a broker under launchd. A broker on Kubernetes needs more to turn cross-user features
+on. See [Cross-user features](../operations/kubernetes.md#cross-user-features).
+
+Behind an ingress, such as on Kubernetes, use the ingress's URLs, with no `:8443`. The sign-in page is
+`https://broker.example.com/signin`. The redirect URL, both in `redirect_url` and at the identity provider, is
+`https://broker.example.com/callback`.
+
 ## 1. Check the broker's transport
 
 Cross-user features need the broker's own listener on a loopback address, or serving TLS itself. A broker with
@@ -179,9 +186,13 @@ The command refuses when:
 - The broker config has no `oidc` block.
 - The broker's listener is neither on a loopback address nor serving TLS itself.
 - A label's current or pinned key reported plain HTTP. Forget the label with `nitipan broker forget <label>`, run
-  `nitipan node rekey` on that machine, and approve the new key.
+  `nitipan node rekey` on that machine, and bind the new key.
 - A label's current or pinned key never reported its scheme. Forget the label, upgrade that node's nitipan, run
-  `nitipan node rekey`, and approve the new key.
+  `nitipan node rekey`, and bind the new key.
+
+To bind a new key, approve it for your own machine only. A coworker pairs theirs on the sign-in page, as in step 5.
+Approving a coworker's machine would bind it to you. See
+[Reinstalling a machine](../operations/nodes.md#reinstalling-a-machine).
 
 `nitipan broker cross-user false` turns the features off again. Bob's bindings, leases, delegations, and grants stay as
 they are for when you turn them back on. His lapsed leases are not dropped meanwhile, however long that is. After you

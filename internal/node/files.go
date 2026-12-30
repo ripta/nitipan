@@ -124,6 +124,12 @@ type fingerprint struct {
 	mtime    time.Time
 }
 
+// widen converts a stat field to uint64. The field's type differs by platform, and a plain conversion
+// is unnecessary where it is uint64 already, which the linter reports there.
+func widen[T ~int32 | ~uint32 | ~uint64](v T) uint64 {
+	return uint64(v)
+}
+
 // statExec reads the fingerprint. A missing file returns fs.ErrNotExist.
 func statExec(path string) (fingerprint, error) {
 	info, err := os.Stat(path)
@@ -136,7 +142,7 @@ func statExec(path string) (fingerprint, error) {
 		return fingerprint{}, fmt.Errorf("checking %s: no file identity on this platform", path)
 	}
 
-	return fingerprint{dev: uint64(st.Dev), ino: st.Ino, size: info.Size(), mtime: info.ModTime()}, nil
+	return fingerprint{dev: widen(st.Dev), ino: st.Ino, size: info.Size(), mtime: info.ModTime()}, nil
 }
 
 // ExistingFingerprint returns the fingerprint of the node's key when the key exists. It creates

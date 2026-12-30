@@ -1,6 +1,7 @@
 # Installing nitipan
 
-This page builds nitipan from source and puts it on your PATH. It takes about five minutes. nitipan runs on macOS.
+This page builds nitipan from source and puts it on your PATH. It takes about five minutes. nitipan runs on macOS. The
+broker also runs [on Kubernetes](../operations/kubernetes.md).
 
 ## Before you start
 

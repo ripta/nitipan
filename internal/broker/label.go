@@ -91,17 +91,19 @@ func describeMachine(r LabelRecord) string {
 }
 
 // CheckListen applies the listen address rules. Without TLS the broker listens only on a loopback or
-// private address. A wildcard bind is public, since it listens on every interface.
-func CheckListen(addr string, tls bool) error {
+// private address. A wildcard bind is public, since it listens on every interface. insecure allows
+// any address, and still refuses a malformed one.
+func CheckListen(addr string, tls, insecure bool) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("listen address %q: %w", addr, err)
 	}
 
-	if tls || wire.ClassifyHost(host) != wire.HostPublic {
+	if tls || insecure || wire.ClassifyHost(host) != wire.HostPublic {
 		return nil
 	}
 
 	return fmt.Errorf("listen address %q is public or a wildcard, and no certificate is configured. "+
-		"Set cert_file and key_file, or listen on a loopback or private address", addr)
+		"Set cert_file and key_file, listen on a loopback or private address, or run nitipan broker --insecure "+
+		"when something in front of the broker terminates TLS", addr)
 }
