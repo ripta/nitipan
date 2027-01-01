@@ -3,6 +3,8 @@
 # - Push is a step and not an `images:` block, which would push from pull request builds too.
 # - Push checks the trigger's name as well as the branch, so that under this file as committed only
 #   nitipan-main pushes. A pull request build runs its own copy of the file.
+# - Do not give _PR_NUMBER a default. It would override the value the pull request trigger provides.
+# - Logs go only to Cloud Logging. The pull request service account cannot write to the log bucket.
 
 steps:
   - id: CI
@@ -94,3 +96,6 @@ steps:
         fi
 
 timeout: 1800s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
